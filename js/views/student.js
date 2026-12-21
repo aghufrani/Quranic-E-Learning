@@ -1,0 +1,597 @@
+// Student Portal: Pre-Session Check-in & Schedule Punctuality, Live Follow-Teacher Screen
+// (displays ONLY what Teacher is showing during active session with opaque Ayat Blur!),
+// Contextual Appreciation, Full Recitation Audio, and Direct Annotated PDF Review.
+import { icon } from "../icons.js";
+import {
+  calibratePunctuality,
+  formatDateId,
+  formatTimeId,
+  getAnnotatedBooksForStudent,
+  getBookById,
+  getCurrentUser,
+  getPinErrors,
+  getState,
+  getStudentAllPins,
+  getStudentPunctualityStats,
+  getStudentSchedule,
+  getStudentSessions,
+  getUserById,
+  STEP_META,
+  updateState,
+} from "../store.js";
+import { mountInteractiveReader } from "../reader.js";
+import { categoryMeta, esc, gradeBadge, modeBadge, showToast } from "../ui.js";
+
+let reviewContext = {
+  bookId: null,
+  page: 1,
+  mode: "tahsin",
+};
+
+export function renderStudentView(container, route) {
+  const me = getCurrentUser();
+  if (!me) return;
+
+  if (route === "live") {
+    renderStudentLiveFollow(container, me);
+    return;
+  }
+  if (route === "review") {
+    renderStudentReview(container, me);
+    return;
+  }
+  renderStudentDashboard(container, me);
+}
+
+function openPdfAt(bookId, page, mode) {
+  reviewContext = { bookId, page, mode };
+  updateState((st) => {
+    st.activeRoute = "review";
+  });
+}
+
+function renderStudentLiveFollow(container, student) {
+  const s = getState();
+  const active = s.activeSession && s.activeSession.studentId === student.id ? s.activeSession : null;
+  const teacher = getUserById(student.teacherId);
+  const checkInIso = s.studentCheckIns?.[student.id];
+
+  if (!active) {
+    const sch = getStudentSchedule(student.id);
+    container.innerHTML = `
+      <div class="card">
+        <div class="card-body empty-state" style="padding:44px 24px;">
+          <div style="width:54px; height:54px; border-radius:16px; background:var(--primary-soft); color:var(--primary); display:flex; align-items:center; justify-content:center; margin:0 auto 14px;">
+            ${icon("radio")}
+          </div>
+          <h3 style="margin:0 0 6px; color:var(--text);">Menunggu Guru Memulai Sesi</h3>
+          <p style="margin:0 auto 16px; max-width:500px; font-size:13.5px;">
+            Saat <strong>${esc(teacher?.name || "Guru")}</strong> menekan <em>Mulai Sesi</em>, layar ini otomatis menampilkan persis apa yang sedang dibuka guru (Doa Pembuka, Halaman PDF, Blur Ayat Tahfidz, hingga Doa Khotmil).
+          </p>
+          ${
+            sch
+              ? `<div style="margin-bottom:16px; font-size:12.5px; color:var(--text-secondary);">
+                   Jadwal Anda: <strong>${sch.type === "rutin" ? (sch.days || []).join(", ") : "Fleksibel"} • Jam ${esc(sch.startTime)}</strong> (Toleransi ${sch.toleranceMin} mnt)
+                 </div>`
+              : ""
+          }
+          <div class="row" style="justify-content:center;">
+            ${
+              checkInIso
+                ? `<span class="badge badge-success" style="padding:7px 14px; font-size:13px;">${icon("checkCircle")} Hadir di Portal pukul ${formatTimeId(checkInIso)} — Siap Belajar</span>`
+                : `<button type="button" class="btn btn-primary" id="btn-live-checkin">${icon("check")} Konfirmasi Hadir &amp; Siap Masuk Sesi</button>`
+            }
+            <button type="button" class="btn btn-secondary" id="btn-live-back-dash">Kembali ke Dashboard</button>
+          </div>
+        </div>
+      </div>
+    `;
+    container.querySelector("#btn-live-checkin")?.addEventListener("click", () => {
+      const now = new Date().toISOString();
+      const cal = calibratePunctuality(student.id, now);
+      updateState((st) => {
+        if (!st.studentCheckIns) st.studentCheckIns = {};
+        st.studentCheckIns[student.id] = now;
+      });
+      showToast(`Kehadiran tercatat (${cal.label}). Menunggu guru memulai sesi!`);
+    });
+    container.querySelector("#btn-live-back-dash")?.addEventListener("click", () => {
+      updateState((st) => {
+        st.activeRoute = "dashboard";
+      });
+    });
+    return;
+  }
+
+  // Active session! Show ONLY what the Teacher is displaying right now!
+  const stepNum = active.currentStep || 1;
+  const sop = s.sop;
+  const activeMod = active.modeType === "both" ? active.activeModule || "tahsin" : active.modeType;
+  const modCfg = active.modules[activeMod];
+  const liveBookId = active.liveViewBookId || modCfg.bookId;
+  const livePage = active.liveViewPage || modCfg.page || 1;
+  const liveMode = active.liveViewMode || activeMod;
+
+  container.innerHTML = `
+    <div class="card" style="margin-bottom:14px; border:1.5px solid #99d5c0; background:linear-gradient(95deg, #ebf9f4 0%, #ffffff 70%);">
+      <div class="card-body row-between" style="padding:12px 18px;">
+        <div class="row" style="gap:10px;">
+          <span class="badge badge-live"><span class="live-dot"></span> SESI BERLANGSUNG</span>
+          <div>
+            <div style="font-weight:800; font-size:14.5px;">Mengikuti Layar ${esc(teacher?.name || "Guru")}</div>
+            <div style="font-size:12px; color:var(--text-secondary);">
+              Tahap ${stepNum}/6: <strong>${esc(STEP_META[stepNum - 1]?.label || "")}</strong> • Media: <strong>${esc(active.meetingChannel || "Zoom")}</strong>
+            </div>
+          </div>
+        </div>
+        <span class="badge badge-primary">Mode Pantau Siswa (Read-Only)</span>
+      </div>
+    </div>
+
+    <div id="student-follow-stage"></div>
+  `;
+
+  const stage = container.querySelector("#student-follow-stage");
+
+  if (stepNum === 1) {
+    stage.innerHTML = `
+      <div class="card">
+        <div class="card-body" style="text-align:center; padding:34px 24px;">
+          <span class="badge badge-primary" style="margin-bottom:10px;">Tahap 1: Pembukaan &amp; Refleksi</span>
+          <h3 style="margin:0 0 8px;">Assalamu'alaikum, ${esc(student.name)}!</h3>
+          <p style="margin:0 auto 14px; max-width:520px; color:var(--text-secondary);">
+            Guru sedang membacakan pembukaan dan merefleksikan progres pertemuan sebelumnya bersama kamu melalui <strong>${esc(active.meetingChannel || "Zoom")}</strong>.
+          </p>
+          ${
+            active.punctuality
+              ? `<span class="badge ${active.punctuality.status === "terlambat" ? "badge-khafi" : "badge-success"}">${esc(active.punctuality.label)}</span>`
+              : ""
+          }
+        </div>
+      </div>
+    `;
+  } else if (stepNum === 2) {
+    stage.innerHTML = `
+      <div class="card">
+        <div class="card-body">
+          <div class="doa-card">
+            <span class="badge badge-gold">Mari Membaca Doa Pembuka Bersama Guru</span>
+            <div class="doa-arabic">${esc(sop.openingPrayer.arabic)}</div>
+            <p class="doa-latin">${esc(sop.openingPrayer.latin)}</p>
+            <p class="doa-meaning">"${esc(sop.openingPrayer.meaning)}"</p>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (stepNum === 3) {
+    stage.innerHTML = `
+      <div class="card">
+        <div class="card-body" style="text-align:center; padding:34px 24px;">
+          <span class="badge badge-primary" style="margin-bottom:10px;">Tahap 3: Menyiapkan Buku Materi</span>
+          <h3 style="margin:0 0 8px;">Guru Sedang Menyiapkan Halaman Buku Ajar / Mushaf</h3>
+          <p style="margin:0; color:var(--text-secondary);">
+            Mode sesi hari ini: <strong>${active.modeType === "both" ? "Tahsin + Tahfidz" : active.modeType === "tahfidz" ? "Tahfidz" : "Tahsin"}</strong>. Tunggu sebentar, tampilan buku PDF akan langsung muncul.
+          </p>
+        </div>
+      </div>
+    `;
+  } else if (stepNum === 4) {
+    stage.innerHTML = `<div id="student-follow-reader"></div>`;
+    mountInteractiveReader(stage.querySelector("#student-follow-reader"), {
+      studentId: student.id,
+      bookId: liveBookId,
+      page: livePage,
+      mode: liveMode,
+      editable: false,
+      followTeacherMode: true,
+      allowBookSwitch: false,
+    });
+  } else if (stepNum === 5) {
+    stage.innerHTML = `
+      <div class="card">
+        <div class="card-body" style="text-align:center; padding:34px 24px;">
+          <span class="badge badge-gold" style="margin-bottom:10px;">Tahap 5: Evaluasi Sesi</span>
+          <h3 style="margin:0 0 8px;">Alhamdulillah Sesi Menyimak Selesai!</h3>
+          <p style="margin:0 auto; max-width:500px; color:var(--text-secondary);">
+            Guru sedang mencatat hasil evaluasi &amp; apresiasi untukmu. Sebentar lagi kita akan membaca Doa Khotmil Qur'an bersama.
+          </p>
+        </div>
+      </div>
+    `;
+  } else {
+    stage.innerHTML = `
+      <div class="stack">
+        <div class="doa-card">
+          <span class="badge badge-primary">${esc(sop.khotmilPrayer.title)}</span>
+          <div class="doa-arabic">${esc(sop.khotmilPrayer.arabic)}</div>
+          <p class="doa-latin">${esc(sop.khotmilPrayer.latin)}</p>
+          <p class="doa-meaning">"${esc(sop.khotmilPrayer.meaning)}"</p>
+        </div>
+        <div class="doa-card" style="padding:20px 24px;">
+          <span class="badge badge-gold">${esc(sop.closingPrayer.title)}</span>
+          <div class="doa-arabic" style="font-size:26px;">${esc(sop.closingPrayer.arabic)}</div>
+          <p class="doa-latin">${esc(sop.closingPrayer.latin)}</p>
+          <p class="doa-meaning">"${esc(sop.closingPrayer.meaning)}"</p>
+        </div>
+      </div>
+    `;
+  }
+}
+
+function renderStudentDashboard(container, student) {
+  const s = getState();
+  const teacher = getUserById(student.teacherId);
+  const sessions = getStudentSessions(student.id);
+  const latestSession = sessions[0] || null;
+  const pins = getStudentAllPins(student.id);
+  const annotatedBooks = getAnnotatedBooksForStudent(student.id);
+  const sch = getStudentSchedule(student.id);
+  const pStats = getStudentPunctualityStats(student.id);
+  const checkInIso = s.studentCheckIns?.[student.id];
+  const hasLive = Boolean(s.activeSession && s.activeSession.studentId === student.id);
+
+  const tahsin = student.progress?.tahsin || {};
+  const tahfidz = student.progress?.tahfidz || {};
+
+  container.innerHTML = `
+    <!-- Active Teacher Session Banner OR Pre-Session Portal Check-in -->
+    ${
+      hasLive
+        ? `<div class="card" style="margin-bottom:18px; border:1.5px solid #fca5a5; background:linear-gradient(95deg, #fff5f5 0%, #ffffff 70%);">
+             <div class="card-body row-between" style="padding:15px 20px;">
+               <div class="row" style="gap:12px;">
+                 <span class="badge badge-live"><span class="live-dot"></span> SESI DIMULAI</span>
+                 <div>
+                   <div style="font-weight:800; font-size:15px;">${esc(teacher?.name || "Guru")} telah memulai sesi pembelajaranmu!</div>
+                   <div style="font-size:12.5px; color:var(--text-secondary);">Klik tombol di kanan untuk mengikuti langsung tampilan doa &amp; buku PDF dari layar guru.</div>
+                 </div>
+               </div>
+               <button type="button" class="btn btn-primary" id="btn-enter-live-follow">
+                 ${icon("radio")} Masuk &amp; Ikuti Layar Guru
+               </button>
+             </div>
+           </div>`
+        : `<div class="card" style="margin-bottom:18px; background:var(--surface-subtle);">
+             <div class="card-body row-between" style="padding:13px 18px;">
+               <div>
+                 <div class="row" style="gap:8px; margin-bottom:4px;">
+                   <span class="badge badge-primary">${icon("clock")} Jadwal Belajar Saya</span>
+                   <span class="badge ${pStats.rate >= 80 ? "badge-success" : "badge-khafi"}">Ketepatan Waktu: ${pStats.rate}%</span>
+                 </div>
+                 <div style="font-size:13px; color:var(--text-secondary);">
+                   ${
+                     sch
+                       ? `<strong>${sch.type === "rutin" ? `Rutin: ${(sch.days || []).join(", ")}` : `Fleksibel (${sch.sessionsPerWeek || 3}x/pekan)`} • Jam ${esc(sch.startTime)}</strong> (Toleransi ${sch.toleranceMin} mnt)`
+                       : "Jadwal belum diatur oleh Admin."
+                   }
+                 </div>
+               </div>
+               <div class="row">
+                 ${
+                   checkInIso
+                     ? `<span class="badge badge-success">${icon("checkCircle")} Siap di Portal (${formatTimeId(checkInIso)})</span>`
+                     : `<button type="button" class="btn btn-primary btn-sm" id="btn-student-checkin">${icon("check")} Konfirmasi Hadir di Portal</button>`
+                 }
+                 <button type="button" class="btn btn-secondary btn-sm" id="btn-open-live-wait">${icon("radio")} Ruang Tunggu Sesi</button>
+               </div>
+             </div>
+           </div>`
+    }
+
+    <!-- Contextual Appreciation Card from Latest Evaluation -->
+    ${
+      latestSession && latestSession.appreciation
+        ? `<div class="appreciation-card" style="margin-bottom:20px; padding:18px 20px;">
+             <div class="row-between" style="margin-bottom:8px;">
+               <span class="badge badge-success">${icon("sparkles")} Apresiasi Pertemuan Terakhir (${formatDateId(latestSession.startedAt)})</span>
+               <span style="font-size:12px; color:var(--text-secondary);">Dari ${esc(teacher?.name || "Guru Pengampu")}</span>
+             </div>
+             <p style="margin:0; font-size:14.5px; font-weight:600; color:#12382f; line-height:1.6;">
+               "${esc(latestSession.appreciation)}"
+             </p>
+             <div class="row" style="margin-top:10px; gap:10px;">
+               ${
+                 latestSession.fullRecitationAudioUrl
+                   ? `<div class="audio-pill">
+                        <span style="font-size:12px; font-weight:700; color:var(--gold);">Rekaman Full Setoran:</span>
+                        <audio controls preload="auto" src="${latestSession.fullRecitationAudioUrl}"></audio>
+                      </div>`
+                   : ""
+               }
+               ${
+                 latestSession.summaryAudioUrl
+                   ? `<div class="audio-pill">
+                        <span style="font-size:12px; font-weight:700; color:var(--primary);">Pesan Suara Guru:</span>
+                        <audio controls preload="auto" src="${latestSession.summaryAudioUrl}"></audio>
+                      </div>`
+                   : ""
+               }
+             </div>
+           </div>`
+        : ""
+    }
+
+    <!-- Dual Progress Cards -->
+    <div class="grid-2" style="margin-bottom:20px;">
+      <div class="card" style="border-top:4px solid var(--primary);">
+        <div class="card-body">
+          <div class="row-between" style="margin-bottom:10px;">
+            <span class="badge badge-success">📖 Progres Tahsin</span>
+            ${gradeBadge(tahsin.lastGrade)}
+          </div>
+          <h3 style="margin:0 0 6px; font-size:18px;">${esc(tahsin.label || "Belum mulai")}</h3>
+          <div class="row-between" style="font-size:12.5px; color:var(--text-muted); margin-bottom:6px;">
+            <span>Capaian Materi</span>
+            <strong style="color:var(--primary);">${tahsin.percent || 0}%</strong>
+          </div>
+          <div class="progress-track" style="margin-bottom:12px;">
+            <div class="progress-fill" style="width:${tahsin.percent || 0}%"></div>
+          </div>
+          <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
+            <strong>Target berikutnya:</strong> ${esc(tahsin.nextTarget || "-")}
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-review-tahsin">
+            ${icon("bookOpen")} Buka PDF Tahsin &amp; Klik Anotasi
+          </button>
+        </div>
+      </div>
+
+      <div class="card" style="border-top:4px solid var(--gold);">
+        <div class="card-body">
+          <div class="row-between" style="margin-bottom:10px;">
+            <span class="badge badge-gold">🧠 Progres Tahfidz</span>
+            ${gradeBadge(tahfidz.lastGrade)}
+          </div>
+          <h3 style="margin:0 0 6px; font-size:18px;">${esc(tahfidz.surah || "Belum mulai")}</h3>
+          <div class="row-between" style="font-size:12.5px; color:var(--text-muted); margin-bottom:6px;">
+            <span>${esc(tahfidz.juz || "Juz 30")}</span>
+            <strong style="color:var(--gold);">${tahfidz.percent || 0}%</strong>
+          </div>
+          <div class="progress-track" style="margin-bottom:12px;">
+            <div class="progress-fill gold" style="width:${tahfidz.percent || 0}%"></div>
+          </div>
+          <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
+            <strong>Target berikutnya:</strong> ${esc(tahfidz.nextTarget || "-")}
+          </div>
+          <button type="button" class="btn btn-gold btn-sm" id="btn-review-tahfidz">
+            ${icon("eyeOff")} Buka PDF Mushaf &amp; Uji Hafalan
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Direct Annotated PDF Files List -->
+    <div class="card" style="margin-bottom:20px;">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">${icon("fileText")} File PDF Buku Ajar Ber-Anotasi Saya</h3>
+          <p class="card-subtitle">Klik file PDF di bawah untuk langsung membuka halaman asli beserta pin koreksi dari guru.</p>
+        </div>
+      </div>
+      <div class="card-body">
+        ${
+          annotatedBooks.length === 0
+            ? `<div class="empty-state" style="padding:18px;">Belum ada anotasi PDF tersimpan.</div>`
+            : `<div class="grid-3">
+                 ${annotatedBooks
+                   .map((ab) => {
+                     const bk = getBookById(ab.bookId);
+                     const firstPage = ab.pages[0] || 1;
+                     return `
+                       <div style="border:1px solid var(--border); border-radius:12px; padding:14px; background:var(--surface-subtle); display:flex; flex-direction:column; justify-content:space-between; gap:10px;">
+                         <div>
+                           <div style="font-weight:700; font-size:14px; margin-bottom:3px;">${esc(bk.title)}</div>
+                           <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:8px;">${esc(bk.fileName)}</div>
+                           <div class="quick-tags">
+                             ${ab.pages
+                               .map(
+                                 (pg) => `
+                                 <button type="button" class="tag-chip" data-open-pdf="${esc(bk.id)}" data-open-page="${pg}">
+                                   PDF ${pg}
+                                 </button>`
+                               )
+                               .join("")}
+                           </div>
+                         </div>
+                         <button type="button" class="btn btn-primary btn-sm" data-open-pdf="${esc(bk.id)}" data-open-page="${firstPage}">
+                           ${icon("bookOpen")} Buka PDF (${ab.totalPins} pin)
+                         </button>
+                       </div>`;
+                   })
+                   .join("")}
+               </div>`
+        }
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">${icon("pin")} Daftar Pin Koreksi Terbaru</h3>
+            <p class="card-subtitle">Klik kartu untuk langsung loncat ke halaman PDF tersebut.</p>
+          </div>
+          <span class="badge badge-neutral">${pins.length} pin</span>
+        </div>
+        <div class="card-body stack" style="gap:10px;">
+          ${
+            pins.length === 0
+              ? `<div class="empty-state" style="padding:20px;">Belum ada catatan koreksi. Pertahankan bacaanmu!</div>`
+              : pins
+                  .slice(0, 6)
+                  .map((p) => {
+                    const errs = getPinErrors(p);
+                    const bk = getBookById(p.bookId);
+                    return `
+                      <div class="ann-item" data-open-pdf="${esc(p.bookId)}" data-open-page="${p.page}">
+                        <div class="row-between" style="margin-bottom:6px;">
+                          <div class="quick-tags">
+                            ${errs
+                              .map((e) => {
+                                const cm = categoryMeta(e.category);
+                                return `<span class="badge ${cm.badgeClass}">${esc(e.templateLabel)}</span>`;
+                              })
+                              .join("")}
+                          </div>
+                          <span style="font-size:11.5px; color:var(--text-muted);">${esc(bk.title)} • PDF ${p.page}</span>
+                        </div>
+                        <div style="font-size:12.5px; color:var(--text-secondary);">${esc(p.note || errs.map((e) => e.tip).filter(Boolean).join(" "))}</div>
+                        ${
+                          p.audioDataUrl
+                            ? `<div class="audio-pill" style="margin-top:8px;"><audio controls preload="auto" src="${p.audioDataUrl}"></audio></div>`
+                            : ""
+                        }
+                      </div>`;
+                  })
+                  .join("")
+          }
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">${icon("clock")} Riwayat Pertemuan Terakhir</h3>
+            <p class="card-subtitle">Dibimbing oleh ${esc(teacher?.name || "-")}</p>
+          </div>
+        </div>
+        <div class="card-body stack" style="gap:12px;">
+          ${
+            sessions.length === 0
+              ? `<div class="empty-state" style="padding:20px;">Belum ada riwayat pertemuan.</div>`
+              : sessions
+                  .slice(0, 5)
+                  .map(
+                    (sess) => `
+                    <div style="padding:12px 14px; border:1px solid var(--border); border-radius:12px; background:var(--surface-subtle);">
+                      <div class="row-between" style="margin-bottom:6px;">
+                        <strong>${formatDateId(sess.startedAt)}</strong>
+                        <div class="row" style="gap:5px;">
+                          ${
+                            sess.punctuality
+                              ? `<span class="badge ${sess.punctuality.status === "terlambat" ? "badge-khafi" : "badge-success"}">${sess.punctuality.status === "terlambat" ? `Telat ${sess.punctuality.lateMinutes}m` : "Tepat Waktu"}</span>`
+                              : ""
+                          }
+                          ${modeBadge(sess.modeType)}
+                        </div>
+                      </div>
+                      ${
+                        sess.modules.tahsin
+                          ? `<div style="font-size:12.5px;">📖 Tahsin: ${esc(sess.modules.tahsin.rangeLabel)} ${gradeBadge(sess.modules.tahsin.grade)}</div>`
+                          : ""
+                      }
+                      ${
+                        sess.modules.tahfidz
+                          ? `<div style="font-size:12.5px; margin-top:3px;">🧠 Tahfidz: ${esc(sess.modules.tahfidz.rangeLabel)} ${gradeBadge(sess.modules.tahfidz.grade)}</div>`
+                          : ""
+                      }
+                      ${
+                        sess.appreciation
+                          ? `<p style="margin:8px 0 0; font-size:12.5px; color:#115344; font-weight:600;">✨ "${esc(sess.appreciation)}"</p>`
+                          : ""
+                      }
+                    </div>`
+                  )
+                  .join("")
+          }
+        </div>
+      </div>
+    </div>
+  `;
+
+  container.querySelector("#btn-enter-live-follow")?.addEventListener("click", () => {
+    updateState((st) => {
+      st.activeRoute = "live";
+    });
+  });
+
+  container.querySelector("#btn-open-live-wait")?.addEventListener("click", () => {
+    updateState((st) => {
+      st.activeRoute = "live";
+    });
+  });
+
+  container.querySelector("#btn-student-checkin")?.addEventListener("click", () => {
+    const now = new Date().toISOString();
+    const cal = calibratePunctuality(student.id, now);
+    updateState((st) => {
+      if (!st.studentCheckIns) st.studentCheckIns = {};
+      st.studentCheckIns[student.id] = now;
+    });
+    showToast(`Kehadiran tercatat (${cal.label}).`);
+  });
+
+  container.querySelector("#btn-review-tahsin")?.addEventListener("click", () => {
+    openPdfAt(tahsin.bookId || "book_ummi_3", tahsin.page || 9, "tahsin");
+  });
+
+  container.querySelector("#btn-review-tahfidz")?.addEventListener("click", () => {
+    openPdfAt(tahfidz.bookId || "book_quran", tahfidz.page || 545, "tahfidz");
+  });
+
+  container.querySelectorAll("[data-open-pdf]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if (e.target.tagName === "AUDIO") return;
+      const bId = el.dataset.openPdf;
+      const pg = Number(el.dataset.openPage || 1);
+      openPdfAt(bId, pg, bId === "book_quran" ? "tahfidz" : "tahsin");
+    });
+  });
+}
+
+function renderStudentReview(container, student) {
+  const tahsin = student.progress?.tahsin || { bookId: "book_ummi_3", page: 9 };
+  const tahfidz = student.progress?.tahfidz || { bookId: "book_quran", page: 545 };
+
+  const activeBook = reviewContext.bookId || tahsin.bookId;
+  const activePage = reviewContext.page || tahsin.page || 1;
+  const activeMode = reviewContext.mode || "tahsin";
+
+  container.innerHTML = `
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-body row-between" style="padding:12px 16px;">
+        <div class="row">
+          <div class="tabs">
+            <button type="button" class="tab-btn ${activeMode === "tahsin" ? "active" : ""}" id="rev-tab-tahsin">
+              📖 PDF Tahsin
+            </button>
+            <button type="button" class="tab-btn ${activeMode === "tahfidz" ? "active" : ""}" id="rev-tab-tahfidz">
+              🧠 PDF Mushaf Tahfidz
+            </button>
+          </div>
+          <span style="font-size:12.5px; color:var(--text-secondary);">
+            Klik langsung pin bernomor di atas halaman PDF untuk membaca koreksi &amp; memutar contoh suara guru.
+          </span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="rev-back-dash">${icon("chevronLeft")} Dashboard</button>
+      </div>
+    </div>
+
+    <div id="student-reader-mount"></div>
+  `;
+
+  container.querySelector("#rev-tab-tahsin")?.addEventListener("click", () => {
+    openPdfAt(tahsin.bookId, tahsin.page || 9, "tahsin");
+  });
+  container.querySelector("#rev-tab-tahfidz")?.addEventListener("click", () => {
+    openPdfAt(tahfidz.bookId, tahfidz.page || 545, "tahfidz");
+  });
+  container.querySelector("#rev-back-dash")?.addEventListener("click", () => {
+    updateState((st) => {
+      st.activeRoute = "dashboard";
+    });
+  });
+
+  mountInteractiveReader(container.querySelector("#student-reader-mount"), {
+    studentId: student.id,
+    bookId: activeBook,
+    page: activePage,
+    mode: activeMode,
+    editable: false,
+    allowBookSwitch: true,
+    onContextChange: ({ bookId, page }) => {
+      reviewContext.bookId = bookId;
+      reviewContext.page = page;
+    },
+  });
+}
