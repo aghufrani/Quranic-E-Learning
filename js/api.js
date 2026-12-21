@@ -38,12 +38,18 @@ async function authenticatedGet(action, token) {
 }
 
 async function loadAccountData(token) {
-  const [accountData, sessionData, scheduleData] = await Promise.all([
+  const [accountData, sessionData] = await Promise.all([
     authenticatedGet("getUsers", token),
     authenticatedGet("getSessions", token),
-    authenticatedGet("getSchedules", token),
   ]);
-  return { users: accountData.users || [], sessions: sessionData.sessions || [], schedules: scheduleData.schedules || [] };
+  let schedules = [];
+  try {
+    const scheduleData = await authenticatedGet("getSchedules", token);
+    schedules = scheduleData.schedules || [];
+  } catch (error) {
+    if (!String(error.message).includes("tidak dikenal")) throw error;
+  }
+  return { users: accountData.users || [], sessions: sessionData.sessions || [], schedules };
 }
 
 export async function loginToGas(email, password) {
