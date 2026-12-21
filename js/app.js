@@ -123,7 +123,12 @@ function pollStudentLiveSession() {
     .then((remote) => {
       const current = getState().activeSession;
       if ((remote?.id || null) === (current?.id || null) && (remote?.remoteUpdatedAt || "") === (current?.remoteUpdatedAt || "")) return;
-      updateStateRemote((state) => { state.activeSession = remote; });
+      updateStateRemote((state) => {
+        const wasActive = Boolean(state.activeSession?.studentId === state.currentUserId);
+        state.activeSession = remote;
+        if (remote?.studentId === state.currentUserId) state.activeRoute = "live";
+        else if (wasActive && state.activeRoute === "live") state.activeRoute = "dashboard";
+      });
     })
     .catch((error) => console.warn("Sinkronisasi sesi siswa gagal:", error))
     .finally(() => { livePollInFlight = false; });

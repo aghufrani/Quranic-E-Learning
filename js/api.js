@@ -76,7 +76,7 @@ export async function loginToGas(email, password) {
       state.authToken = result.token;
       state.authUserId = result.user.id;
       state.currentUserId = result.user.id;
-      state.activeRoute = "dashboard";
+      state.activeRoute = result.user.role === "siswa" && account.activeSession ? "live" : "dashboard";
       state.users = account.users.some((u) => u.id === result.user.id)
         ? account.users : [...account.users, result.user];
       state.sessions = account.sessions;
@@ -111,7 +111,7 @@ export async function restoreGasSession() {
       state.currentUserId = user.id;
       state.annotations = {};
       state.tajwidProgress = {};
-      state.activeRoute = "dashboard";
+      state.activeRoute = user.role === "siswa" && account.activeSession ? "live" : "dashboard";
     });
     return true;
   } catch {
