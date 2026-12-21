@@ -2,7 +2,7 @@
 import { leaveReader } from "./reader.js";
 import { icon } from "./icons.js";
 import { getCurrentUser, getState, subscribe, updateState } from "./store.js";
-import { isGasConnected } from "./api.js";
+import { isGasConnected, logoutFromGas, restoreGasSession } from "./api.js";
 import { esc, initials } from "./ui.js";
 import { renderLogin } from "./views/login.js";
 import { renderAdminView } from "./views/admin.js";
@@ -154,19 +154,8 @@ function renderApp(_, remote = false) {
         </nav>
 
         <div class="sidebar-footer">
-          <div class="role-switch-label">Ganti Peran Demo</div>
-          <div class="role-switch-grid">
-            ${["guru", "wali", "siswa", "admin"]
-              .map(
-                (r) => `
-                <button type="button" class="role-chip ${user.role === r ? "active" : ""}" data-switch-role="${r}">
-                  ${r === "wali" ? "Orang Tua" : r.charAt(0).toUpperCase() + r.slice(1)}
-                </button>`
-              )
-              .join("")}
-          </div>
           <button type="button" class="btn btn-ghost btn-sm" id="btn-logout" style="width:100%; justify-content:center;">
-            ${icon("logout")} Keluar / Pilih Akun
+            ${icon("logout")} Keluar
           </button>
         </div>
       </aside>
@@ -198,7 +187,7 @@ function renderApp(_, remote = false) {
             }
             <button type="button" class="btn btn-secondary btn-sm" id="btn-open-settings" title="Hubungkan Google Drive / Apps Script">
               ${icon("cloud")}
-              <span>${connected ? "Google Drive Aktif" : "Mode Prototipe Lokal"}</span>
+              <span>${connected ? "Backend Terhubung" : "Koneksi Backend"}</span>
             </button>
           </div>
         </header>
@@ -221,25 +210,9 @@ function renderApp(_, remote = false) {
     });
   });
 
-  root.querySelectorAll("[data-switch-role]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const targetRole = btn.dataset.switchRole;
-      const targetUser = getState().users.find((u) => u.role === targetRole);
-      if (!targetUser) return;
-      mobileSidebarOpen = false;
-      updateState((st) => {
-        st.currentUserId = targetUser.id;
-        st.activeRoute = "dashboard";
-      });
-    });
-  });
-
   root.querySelector("#btn-logout")?.addEventListener("click", () => {
     mobileSidebarOpen = false;
-    updateState((st) => {
-      st.currentUserId = null;
-      st.activeRoute = "dashboard";
-    });
+    logoutFromGas();
   });
 
   root.querySelector("#btn-mobile-menu")?.addEventListener("click", () => {
@@ -267,3 +240,4 @@ function renderApp(_, remote = false) {
 
 subscribe(renderApp);
 renderApp();
+restoreGasSession();

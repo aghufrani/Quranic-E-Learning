@@ -1,6 +1,4 @@
-// Serverless Google Apps Script (GAS) connector
-// Automatically syncs with Google Drive + Sheets when gasUrl is configured;
-// otherwise operates smoothly in offline/local prototype mode.
+// Google Apps Script connector for authenticated account and learning data.
 
 import { getState, updateState } from "./store.js";
 
@@ -9,23 +7,132 @@ export function isGasConnected() {
 }
 
 async function gasRequest(action, payload = null) {
-  const { gasUrl } = getState();
+  const { gasUrl, authToken } = getState();
   if (!gasUrl || !gasUrl.trim()) {
-    return { ok: true, mode: "local" };
+    throw new Error("URL backend belum dikonfigurasi.");
   }
 
-  const url = payload ? gasUrl.trim() : `${gasUrl.trim()}?action=${encodeURIComponent(action)}`;
+  const url = payload
+    ? gasUrl.trim()
+    : `${gasUrl.trim()}?action=${action}${authToken ? `&token=${encodeURIComponent(authToken)}` : ""}`;
   const options = payload
     ? {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids CORS preflight on GAS
-        body: JSON.stringify({ action, ...payload }),
+        body: JSON.stringify({ action, ...payload, ...(authToken ? { token: authToken } : {}) }),
       }
     : { method: "GET" };
 
   const res = await fetch(url, options);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
+}
+
+async function authenticatedGet(action, token) {
+  const { gasUrl } = getState();
+  const res = await fetch(`${gasUrl.trim()}?action=${action}&token=${encodeURIComponent(token)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || "Gagal memuat data akun.");
+  return data;
+}
+
+async function loadAccountData(token) {
+  const [accountData, sessionData, scheduleData] = await Promise.all([
+    authenticatedGet("getUsers", token),
+    authenticatedGet("getSessions", token),
+    authenticatedGet("getSchedules", token),
+  ]);
+  return { users: accountData.users || [], sessions: sessionData.sessions || [], schedules: scheduleData.schedules || [] };
+}
+
+export async function loginToGas(email, password) {
+  const { gasUrl } = getState();
+  const response = await fetch(gasUrl.trim(), {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action: "login", email, password }),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const result = await response.json();
+  if (!result.ok || !result.token || !result.user) throw new Error(result.error || "Login gagal.");
+  try {
+    const account = await loadAccountData(result.token);
+    updateState((state) => {
+      state.authToken = result.token;
+      state.authUserId = result.user.id;
+      state.currentUserId = result.user.id;
+      state.activeRoute = "dashboard";
+      state.users = account.users.some((u) => u.id === result.user.id)
+        ? account.users : [...account.users, result.user];
+      state.sessions = account.sessions;
+      state.schedules = account.schedules;
+      state.annotations = {};
+      state.tajwidProgress = {};
+      state.activeSession = null;
+    });
+    syncBooksFromDrive().catch((err) => console.warn("Gagal memperbarui daftar buku:", err));
+  } catch (err) {
+    await fetch(gasUrl.trim(), {
+      method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "logout", token: result.token }),
+    }).catch(() => {});
+    throw err;
+  }
+  return result.user;
+}
+
+export async function restoreGasSession() {
+  const { authToken } = getState();
+  if (!authToken || !isGasConnected()) return false;
+  try {
+    const account = await loadAccountData(authToken);
+    const user = account.users.find((u) => u.id === getState().authUserId);
+    if (!user) throw new Error("Akun sesi tidak ditemukan.");
+    updateState((state) => {
+      state.users = account.users;
+      state.sessions = account.sessions;
+      state.schedules = account.schedules;
+      state.currentUserId = user.id;
+      state.annotations = {};
+      state.tajwidProgress = {};
+      state.activeRoute = "dashboard";
+    });
+    return true;
+  } catch {
+    updateState((state) => {
+      state.authToken = null;
+      state.authUserId = null;
+      state.currentUserId = null;
+      state.users = [];
+      state.sessions = [];
+      state.schedules = [];
+      state.activeRoute = "dashboard";
+    });
+    return false;
+  }
+}
+
+export async function logoutFromGas() {
+  const { authToken, gasUrl } = getState();
+  if (authToken && gasUrl) {
+    await fetch(gasUrl.trim(), {
+      method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "logout", token: authToken }),
+    }).catch(() => {});
+  }
+  updateState((state) => {
+    state.authToken = null;
+    state.authUserId = null;
+    state.currentUserId = null;
+    state.users = [];
+    state.sessions = [];
+    state.schedules = [];
+    state.annotations = {};
+    state.tajwidProgress = {};
+    state.activeSession = null;
+    state.activeRoute = "dashboard";
+  });
 }
 
 export async function testGasConnection(urlToTest) {
@@ -35,9 +142,7 @@ export async function testGasConnection(urlToTest) {
 }
 
 export async function syncBooksFromDrive() {
-  if (!isGasConnected()) {
-    return { ok: true, local: true, count: getState().books.length };
-  }
+  if (!isGasConnected()) throw new Error("Backend Google Apps Script tidak tersedia.");
   const data = await gasRequest("listBooks");
   if (data.ok && Array.isArray(data.books)) {
     updateState((s) => {
@@ -69,6 +174,17 @@ export async function saveAnnotationToDrive(studentId, bookId, page, pageData) {
     console.warn("Background GAS annotation sync failed:", err);
     return { ok: false, error: err.message };
   }
+}
+
+export async function fetchAnnotationFromDrive(studentId, bookId, page) {
+  const { gasUrl, authToken } = getState();
+  if (!isGasConnected() || !authToken) return null;
+  const query = new URLSearchParams({ action:"getAnnotation", studentId, bookId, page:String(page), token:authToken });
+  const response = await fetch(`${gasUrl.trim()}?${query}`);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.error || "Gagal memuat anotasi.");
+  return result.data || { strokes:[], pins:[] };
 }
 
 export async function saveSessionToDrive(sessionObj) {
@@ -109,6 +225,18 @@ export async function saveTemplateToDrive(templateObj) {
     console.warn("Background GAS template sync failed:", err);
     return { ok: false, error: err.message };
   }
+}
+
+export async function saveScheduleToDrive(schedule) {
+  return gasRequest("saveSchedule", { schedule });
+}
+
+export async function deleteScheduleFromDrive(scheduleId) {
+  return gasRequest("deleteSchedule", { scheduleId });
+}
+
+export async function saveUserToDrive(user, password) {
+  return gasRequest("saveUser", { user, password });
 }
 
 export async function saveTajwidProgressToDrive(studentId, progressObj) {

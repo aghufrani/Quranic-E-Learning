@@ -2,15 +2,11 @@
 // and contextual student appreciation engine. (No heavy parent live polling.)
 import {
   DRIVE_CONFIG,
-  INITIAL_ANNOTATIONS,
   INITIAL_BOOKS,
   INITIAL_ERROR_TEMPLATES,
-  INITIAL_SCHEDULES,
-  INITIAL_SESSIONS,
   INITIAL_SOP,
-  INITIAL_TAJWID_PROGRESS,
-  INITIAL_USERS,
 } from "./seed.js";
+import { GAS_WEB_APP_URL } from "./config.js";
 import { TAJWID_CHAPTERS, getTajwidChapterById } from "./tajwidCurriculum.js";
 import {
   buildSurahLabel,
@@ -195,16 +191,18 @@ function createDefaultState() {
     version: 2,
     currentUserId: null,
     activeRoute: "dashboard",
-    gasUrl: "",
+    gasUrl: GAS_WEB_APP_URL,
+    authToken: null,
+    authUserId: null,
     driveConfig: structuredClone(DRIVE_CONFIG),
     books: structuredClone(INITIAL_BOOKS),
     sop: structuredClone(INITIAL_SOP),
     errorTemplates: structuredClone(INITIAL_ERROR_TEMPLATES),
-    schedules: structuredClone(INITIAL_SCHEDULES),
-    users: structuredClone(INITIAL_USERS),
-    annotations: structuredClone(INITIAL_ANNOTATIONS),
-    sessions: structuredClone(INITIAL_SESSIONS),
-    tajwidProgress: structuredClone(INITIAL_TAJWID_PROGRESS),
+    schedules: [],
+    users: [],
+    annotations: {},
+    sessions: [],
+    tajwidProgress: {},
     performanceNotes: {},
     // Active session synced ONLY to Teacher & the participating Student (never live-streamed to Parent!)
     activeSession: null,
@@ -221,6 +219,10 @@ function loadState() {
     if (!raw) return createDefaultState();
     const parsed = JSON.parse(raw);
     const merged = { ...createDefaultState(), ...parsed };
+    merged.gasUrl = String(parsed.gasUrl || GAS_WEB_APP_URL);
+    // A persisted demo identity is never accepted as a signed-in account.
+    merged.authUserId = merged.authToken ? (parsed.authUserId || parsed.currentUserId || null) : null;
+    merged.currentUserId = null;
     // Ensure book metadata (such as real pageCount & localPdfPath) stays up-to-date
     if (Array.isArray(merged.books)) {
       merged.books = merged.books.map((b) => {
@@ -247,6 +249,8 @@ try {
       state = {
         ...event.data.payload,
         currentUserId: localUser,
+        authToken: state.authToken,
+        authUserId: state.authUserId,
         activeRoute: localRoute,
       };
       // Only trigger immediate UI re-render for Guru or the participating Siswa (keep Wali async & lightweight)
@@ -267,7 +271,7 @@ window.addEventListener("storage", (e) => {
       const incoming = JSON.parse(e.newValue);
       const localUser = state.currentUserId;
       const localRoute = state.activeRoute;
-      state = { ...incoming, currentUserId: localUser, activeRoute: localRoute };
+      state = { ...incoming, currentUserId: localUser, authToken: state.authToken, authUserId: state.authUserId, activeRoute: localRoute };
       const cur = state.users.find((u) => u.id === localUser);
       if (!cur || cur.role !== "wali") {
         listeners.forEach((fn) => fn(state, true));

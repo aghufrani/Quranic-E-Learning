@@ -5,17 +5,21 @@
  * Base Folder Drive: Quranic E-Learning (1zn85LOd4S4YQUn6uVSSxr4-z1W8nL34V)
  * Buku Ajar Folder : Buku ajar         (1bTgE4zJfXNktYNuVIG80soprRMiR6o_t)
  *
- * Cara Pasang Singkat:
- * 1. Buka https://script.google.com -> Proyek Baru -> salin seluruh isi file ini.
- * 2. Jalankan fungsi `setupWorkspace()` SEKALI (Run) untuk membuat otomatis:
+ * Setup / update:
+ * 1. Salin seluruh file ini ke proyek Apps Script yang terhubung ke Web App.
+ * 2. Jalankan `setupWorkspace()` untuk membuat struktur baru atau menambah kolom
+ *    autentikasi tanpa menghapus kolom maupun baris lama.
+ * 3. Isi sheet Users dengan akun nyata, lalu jalankan setUserPassword(email, password)
+ *    satu kali untuk setiap akun. Password minimal 12 karakter dan tidak disimpan polos.
+ * 4. Deploy > Manage deployments > Edit > New version. Akses Web App tetap Anyone;
+ *    data dan operasi selain ping/listBooks/getBookPdf kini memerlukan token login.
+ *
+ * Migrasi awal struktur Workspace (untuk deployment baru):
+ * - Jalankan `setupWorkspace()` untuk membuat otomatis:
  *    - Folder Database/ + Spreadsheet DB_Quranic_ELearning
  *    - Folder Anotasi_Siswa/
  *    - Folder Rekaman_Audio/
- * 3. Klik Deploy -> New deployment -> Web app:
- *    - Execute as: Me
- *    - Who has access: Anyone
- * 4. Salin URL Web App (`https://script.google.com/macros/s/.../exec`) lalu
- *    tempelkan di menu "Mode Prototipe Lokal -> Koneksi Google Drive" pada web app.
+ * Token login berlaku maksimum 6 jam dan disimpan di Script Cache.
  */
 
 var CONFIG = {
@@ -45,7 +49,7 @@ function getOrCreateDatabase_() {
   }
 
   var schemas = {
-    Users: ["id", "role", "name", "email", "class_or_title", "teacher_id", "parent_id", "progress_json"],
+    Users: ["id", "role", "name", "email", "class_or_title", "teacher_id", "parent_id", "progress_json", "password_salt", "password_hash"],
     Curriculum_SOP: ["key", "value_json", "updated_at"],
     Error_Templates: ["id", "category", "label", "tip"],
     Schedules: ["id", "student_id", "teacher_id", "type", "days_json", "start_time", "duration_min", "tolerance_min", "note"],
@@ -77,6 +81,17 @@ function getOrCreateDatabase_() {
     if (!sheet) {
       sheet = ss.insertSheet(sheetName);
       sheet.appendRow(schemas[sheetName]);
+    } else {
+      // Safe additive migration for existing workspaces. Keep existing columns/data intact.
+      var existingHeaders = sheet.getLastColumn()
+        ? sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]
+        : [];
+      schemas[sheetName].forEach(function (header) {
+        if (existingHeaders.indexOf(header) === -1) {
+          sheet.getRange(1, sheet.getLastColumn() + 1).setValue(header);
+          existingHeaders.push(header);
+        }
+      });
     }
   });
 
@@ -105,6 +120,102 @@ function jsonOut_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
     ContentService.MimeType.JSON
   );
+}
+
+function digest_(value) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, value, Utilities.Charset.UTF_8);
+  return Utilities.base64EncodeWebSafe(bytes).replace(/=+$/, "");
+}
+
+function userTable_() {
+  var sheet = getOrCreateDatabase_().getSheetByName("Users");
+  var values = sheet.getDataRange().getValues();
+  var headers = values.length ? values[0].map(String) : [];
+  return { sheet: sheet, headers: headers, rows: values.slice(1) };
+}
+
+function userFromRow_(headers, row) {
+  var u = {};
+  headers.forEach(function (key, i) { u[key] = row[i]; });
+  return u;
+}
+
+function publicUser_(u) {
+  return {
+    id: String(u.id || ""), role: String(u.role || ""), name: String(u.name || ""),
+    email: String(u.email || ""), title: String(u.class_or_title || ""),
+    className: String(u.role === "siswa" ? (u.class_or_title || "") : ""),
+    teacherId: String(u.teacher_id || ""), parentId: String(u.parent_id || ""),
+  };
+}
+
+function findUserById_(id) {
+  var table = userTable_();
+  for (var i = 0; i < table.rows.length; i++) {
+    var user = userFromRow_(table.headers, table.rows[i]);
+    if (String(user.id) === String(id)) return user;
+  }
+  return null;
+}
+
+function canAccessStudent_(actor, studentId) {
+  if (actor.role === "admin") return true;
+  var student = findUserById_(studentId);
+  if (!student || student.role !== "siswa") return false;
+  if (actor.role === "siswa") return String(actor.id) === String(student.id);
+  if (actor.role === "wali") return String(student.parent_id || "") === String(actor.id);
+  if (actor.role === "guru") return String(student.teacher_id || "") === String(actor.id);
+  return false;
+}
+
+function requireAuth_(token) {
+  if (!token) throw new Error("AUTH_REQUIRED");
+  var userId = CacheService.getScriptCache().get("auth:" + token);
+  if (!userId) throw new Error("AUTH_EXPIRED");
+  var user = findUserById_(userId);
+  if (!user) throw new Error("AUTH_INVALID");
+  return user;
+}
+
+function login_(email, password) {
+  if (!email || !password || String(password).length < 12) throw new Error("Email dan kata sandi minimal 12 karakter wajib diisi.");
+  var cache = CacheService.getScriptCache();
+  var attemptKey = "login-fail:" + digest_(String(email).trim().toLowerCase());
+  var attempts = Number(cache.get(attemptKey) || 0);
+  if (attempts >= 5) throw new Error("Terlalu banyak percobaan. Coba lagi setelah 15 menit.");
+  var table = userTable_();
+  var target = null;
+  table.rows.some(function (row) {
+    var u = userFromRow_(table.headers, row);
+    if (String(u.email || "").toLowerCase() === String(email).trim().toLowerCase()) { target = u; return true; }
+    return false;
+  });
+  if (!target || !target.password_salt || !target.password_hash || digest_(String(target.password_salt) + String(password)) !== String(target.password_hash)) {
+    cache.put(attemptKey, String(attempts + 1), 900);
+    throw new Error("Email atau PIN tidak valid.");
+  }
+  cache.remove(attemptKey);
+  var token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, "");
+  CacheService.getScriptCache().put("auth:" + token, String(target.id), 21600);
+  return { ok: true, token: token, expiresIn: 21600, user: publicUser_(target) };
+}
+
+/** Set or replace an account password from the Apps Script editor. Never stores the password itself. */
+function setUserPassword(email, password) {
+  if (!email || !password || String(password).length < 12) throw new Error("Email wajib diisi dan kata sandi minimal 12 karakter.");
+  var table = userTable_();
+  var emailCol = table.headers.indexOf("email") + 1;
+  var saltCol = table.headers.indexOf("password_salt") + 1;
+  var hashCol = table.headers.indexOf("password_hash") + 1;
+  for (var i = 0; i < table.rows.length; i++) {
+    if (String(table.rows[i][emailCol - 1] || "").toLowerCase() === String(email).trim().toLowerCase()) {
+      var salt = Utilities.getUuid();
+      table.sheet.getRange(i + 2, saltCol).setValue(salt);
+      table.sheet.getRange(i + 2, hashCol).setValue(digest_(salt + String(password)));
+      return "Kata sandi berhasil diatur untuk " + email;
+    }
+  }
+  throw new Error("Email pengguna tidak ditemukan di sheet Users.");
 }
 
 function doGet(e) {
@@ -138,6 +249,33 @@ function doGet(e) {
       return jsonOut_({ ok: true, books: list });
     }
 
+    if (action === "getUsers" || action === "getSessions" || action === "getSchedules") {
+      var actor = requireAuth_(e.parameter.token);
+      var table = userTable_();
+      var users = table.rows.map(function (row) { return publicUser_(userFromRow_(table.headers, row)); });
+      if (action === "getUsers") {
+        var visible = users.filter(function (u) {
+          return actor.role === "admin" || u.id === String(actor.id) ||
+            (actor.role === "guru" && u.role === "siswa" && u.teacherId === String(actor.id)) ||
+            (actor.role === "wali" && u.role === "siswa" && u.parentId === String(actor.id));
+        });
+        return jsonOut_({ ok: true, users: visible });
+      }
+      var ssRead = getOrCreateDatabase_();
+      if (action === "getSchedules") {
+        var scheduleRows = ssRead.getSheetByName("Schedules").getDataRange().getValues();
+        var schedules = scheduleRows.slice(1).map(function (r) {
+          return { id:r[0], studentId:r[1], teacherId:r[2], type:r[3], days:JSON.parse(r[4] || "[]"), startTime:r[5], durationMin:Number(r[6] || 30), toleranceMin:Number(r[7] || 0), note:r[8] || "" };
+        }).filter(function (s) { return actor.role === "admin" || (actor.role === "guru" && String(s.teacherId) === String(actor.id)) || canAccessStudent_(actor, s.studentId); });
+        return jsonOut_({ ok: true, schedules: schedules });
+      }
+      var sessionRows = ssRead.getSheetByName("Sessions").getDataRange().getValues();
+      var sessions = sessionRows.slice(1).map(function (r) {
+        return { id:r[0], studentId:r[1], teacherId:r[2], date:r[3], startedAt:r[4], endedAt:r[5], durationSec:r[6], modeType:r[7], punctuality:JSON.parse(r[8] || "{}"), modules:{tahsin:JSON.parse(r[9] || "null"),tahfidz:JSON.parse(r[10] || "null")}, errorSummary:JSON.parse(r[11] || "{}"), teacherNote:r[12], nextTarget:r[13], tajwidOral:JSON.parse(r[17] || "null") };
+      }).filter(function (s) { return actor.role === "admin" || (actor.role === "guru" && String(s.teacherId) === String(actor.id)) || canAccessStudent_(actor, s.studentId); });
+      return jsonOut_({ ok: true, sessions: sessions });
+    }
+
     if (action === "getBookPdf") {
       var fileId = e.parameter.fileId;
       var pdfFile = DriveApp.getFileById(fileId);
@@ -146,7 +284,9 @@ function doGet(e) {
     }
 
     if (action === "getAnnotation") {
+      var actorAnn = requireAuth_(e.parameter.token);
       var studentId = e.parameter.studentId;
+      if (!canAccessStudent_(actorAnn, studentId)) throw new Error("FORBIDDEN");
       var bookId = e.parameter.bookId;
       var page = e.parameter.page;
       var rootFolder = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
@@ -172,7 +312,16 @@ function doPost(e) {
     var body = JSON.parse((e && e.postData && e.postData.contents) || "{}");
     var action = body.action;
 
+    if (action === "login") return jsonOut_(login_(body.email, body.password));
+    if (action === "logout") {
+      if (body.token) CacheService.getScriptCache().remove("auth:" + body.token);
+      return jsonOut_({ ok: true });
+    }
+    var actor = requireAuth_(body.token);
+
     if (action === "saveAnnotation") {
+      if (actor.role !== "guru" && actor.role !== "admin") throw new Error("FORBIDDEN");
+      if (!canAccessStudent_(actor, body.studentId)) throw new Error("FORBIDDEN");
       var root = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
       var annRoot = getOrCreateSubfolder_(root, "Anotasi_Siswa");
       var stFolder = getOrCreateSubfolder_(annRoot, body.studentId);
@@ -188,6 +337,7 @@ function doPost(e) {
     }
 
     if (action === "uploadAudio") {
+      if (!canAccessStudent_(actor, body.studentId) || actor.role === "wali") throw new Error("FORBIDDEN");
       var rootA = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
       var audioRoot = getOrCreateSubfolder_(rootA, "Rekaman_Audio");
       var stAudioFolder = getOrCreateSubfolder_(audioRoot, body.studentId);
@@ -201,6 +351,7 @@ function doPost(e) {
     }
 
     if (action === "uploadProof") {
+      if (!canAccessStudent_(actor, body.studentId) || actor.role !== "siswa") throw new Error("FORBIDDEN");
       var rootP = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
       var proofRoot = getOrCreateSubfolder_(rootP, "Bukti_Sesi");
       var stProofFolder = getOrCreateSubfolder_(proofRoot, body.studentId);
@@ -214,6 +365,7 @@ function doPost(e) {
     }
 
     if (action === "saveTemplate") {
+      if (actor.role !== "admin") throw new Error("FORBIDDEN");
       var ssT = getOrCreateDatabase_();
       var tplSheet = ssT.getSheetByName("Error_Templates");
       var t = body.template;
@@ -221,7 +373,49 @@ function doPost(e) {
       return jsonOut_({ ok: true, templateId: t.id });
     }
 
+    if (action === "saveSchedule") {
+      if (actor.role !== "admin") throw new Error("FORBIDDEN");
+      var schedule = body.schedule || {};
+      if (!schedule.id || !schedule.studentId || !findUserById_(schedule.studentId) || findUserById_(schedule.studentId).role !== "siswa") throw new Error("Jadwal siswa tidak valid.");
+      var scheduleSheet = getOrCreateDatabase_().getSheetByName("Schedules");
+      var scheduleValues = scheduleSheet.getDataRange().getValues();
+      var scheduleRow = [schedule.id, schedule.studentId, schedule.teacherId || "", schedule.type || "rutin", JSON.stringify(schedule.days || []), schedule.startTime || "08:00", Number(schedule.durationMin || 30), Number(schedule.toleranceMin || 0), schedule.note || ""];
+      var updated = false;
+      for (var si = 1; si < scheduleValues.length; si++) {
+        if (String(scheduleValues[si][0]) === String(schedule.id)) { scheduleSheet.getRange(si + 1, 1, 1, scheduleRow.length).setValues([scheduleRow]); updated = true; break; }
+      }
+      if (!updated) scheduleSheet.appendRow(scheduleRow);
+      return jsonOut_({ ok: true, scheduleId: schedule.id });
+    }
+
+    if (action === "saveUser") {
+      if (actor.role !== "admin") throw new Error("FORBIDDEN");
+      var newUser = body.user || {};
+      var initialPassword = String(body.password || "");
+      if (newUser.role !== "siswa" || !newUser.id || !newUser.name || !newUser.email || initialPassword.length < 12) throw new Error("Data siswa tidak lengkap atau kata sandi kurang dari 12 karakter.");
+      var linkedTeacher = findUserById_(newUser.teacherId);
+      var linkedParent = findUserById_(newUser.parentId);
+      if (!linkedTeacher || linkedTeacher.role !== "guru" || !linkedParent || linkedParent.role !== "wali") throw new Error("Relasi guru atau wali tidak valid.");
+      var usersTable = userTable_();
+      if (usersTable.rows.some(function (row) { return String(row[usersTable.headers.indexOf("email")] || "").toLowerCase() === String(newUser.email).toLowerCase(); })) throw new Error("Email sudah digunakan.");
+      var userSalt = Utilities.getUuid();
+      var userRecord = { id:newUser.id, role:"siswa", name:newUser.name, email:newUser.email, class_or_title:newUser.className || "", teacher_id:newUser.teacherId, parent_id:newUser.parentId, progress_json:"", password_salt:userSalt, password_hash:digest_(userSalt + initialPassword) };
+      usersTable.sheet.appendRow(usersTable.headers.map(function (header) { return userRecord[header] || ""; }));
+      return jsonOut_({ ok: true, user: publicUser_(userRecord) });
+    }
+
+    if (action === "deleteSchedule") {
+      if (actor.role !== "admin") throw new Error("FORBIDDEN");
+      var deleteSheet = getOrCreateDatabase_().getSheetByName("Schedules");
+      var deleteRows = deleteSheet.getDataRange().getValues();
+      for (var di = deleteRows.length - 1; di >= 1; di--) {
+        if (String(deleteRows[di][0]) === String(body.scheduleId)) { deleteSheet.deleteRow(di + 1); break; }
+      }
+      return jsonOut_({ ok: true });
+    }
+
     if (action === "saveTajwidProgress") {
+      if (actor.role !== "admin" && !(actor.role === "siswa" && String(actor.id) === String(body.studentId)) && !(actor.role === "guru" && canAccessStudent_(actor, body.studentId))) throw new Error("FORBIDDEN");
       var ssTj = getOrCreateDatabase_();
       var tjSheet = ssTj.getSheetByName("Tajwid_Progress");
       var p = body.progress || {};
@@ -241,6 +435,7 @@ function doPost(e) {
       var ss = getOrCreateDatabase_();
       var sheet = ss.getSheetByName("Sessions");
       var s = body.session;
+      if (actor.role !== "admin" && !(actor.role === "guru" && String(actor.id) === String(s.teacherId) && canAccessStudent_(actor, s.studentId))) throw new Error("FORBIDDEN");
       sheet.appendRow([
         s.id,
         s.studentId,

@@ -8,7 +8,7 @@ import {
   uid,
   updateState,
 } from "../store.js";
-import { isGasConnected, syncBooksFromDrive } from "../api.js";
+import { deleteScheduleFromDrive, isGasConnected, saveScheduleToDrive, saveUserToDrive, syncBooksFromDrive } from "../api.js";
 import { categoryMeta, esc, gradeBadge, openModal, showToast } from "../ui.js";
 
 export function renderAdminView(container, route) {
@@ -117,7 +117,7 @@ function renderAdminSchedules(container) {
           daysGrp.style.display = typeEl.value === "rutin" ? "block" : "none";
         });
         root.querySelector("#sch-cancel")?.addEventListener("click", close);
-        root.querySelector("#sch-save")?.addEventListener("click", () => {
+        root.querySelector("#sch-save")?.addEventListener("click", async (event) => {
           const studentId = isEdit ? existing.studentId : root.querySelector("#sch-student").value;
           const stu = getUserById(studentId);
           const type = typeEl.value;
@@ -130,20 +130,19 @@ function renderAdminSchedules(container) {
           const toleranceMin = Math.max(0, Number(root.querySelector("#sch-tol").value) || 0);
           const note = root.querySelector("#sch-note").value.trim();
 
+          const payload = {
+            id: existing?.id || uid("sch"), studentId,
+            teacherId: stu?.teacherId || "", type, days, startTime,
+            durationMin, toleranceMin, sessionsPerWeek: days.length || 3, note,
+          };
+          try {
+            await saveScheduleToDrive(payload);
+          } catch (error) {
+            showToast(`Jadwal gagal disimpan: ${error.message}`);
+            return;
+          }
           updateState((st) => {
             if (!Array.isArray(st.schedules)) st.schedules = [];
-            const payload = {
-              id: existing?.id || uid("sch"),
-              studentId,
-              teacherId: stu?.teacherId || "u_guru_1",
-              type,
-              days,
-              startTime,
-              durationMin,
-              toleranceMin,
-              sessionsPerWeek: days.length || 3,
-              note,
-            };
             const idx = st.schedules.findIndex((x) => x.studentId === studentId);
             if (idx >= 0) st.schedules[idx] = payload;
             else st.schedules.push(payload);
@@ -270,12 +269,13 @@ function renderAdminSchedules(container) {
     });
   });
   container.querySelectorAll("[data-del-sch]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       const id = btn.dataset.delSch;
-      updateState((st) => {
-        st.schedules = (st.schedules || []).filter((x) => x.id !== id);
-      });
-      showToast("Jadwal dihapus.");
+      try {
+        await deleteScheduleFromDrive(id);
+        updateState((st) => { st.schedules = (st.schedules || []).filter((x) => x.id !== id); });
+        showToast("Jadwal dihapus.");
+      } catch (error) { showToast(`Jadwal gagal dihapus: ${error.message}`); }
     });
   });
 }
@@ -461,6 +461,10 @@ function renderAdminUsers(container) {
             <input type="text" class="input" id="new-st-class" value="Halaqah Abu Bakar" />
           </div>
         </div>
+        <div class="form-group">
+          <label class="form-label">Kata Sandi Awal (minimal 12 karakter)</label>
+          <input type="password" class="input" id="new-st-password" minlength="12" autocomplete="new-password" />
+        </div>
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Guru Pengampu</label>
@@ -482,17 +486,25 @@ function renderAdminUsers(container) {
       `,
       onMount: (root, close) => {
         root.querySelector("#st-cancel")?.addEventListener("click", close);
-        root.querySelector("#st-save")?.addEventListener("click", () => {
+        root.querySelector("#st-save")?.addEventListener("click", async () => {
           const name = root.querySelector("#new-st-name").value.trim();
-          const email = root.querySelector("#new-st-email").value.trim() || `${Date.now()}@quranic.id`;
+          const email = root.querySelector("#new-st-email").value.trim();
+          const password = root.querySelector("#new-st-password").value;
           const className = root.querySelector("#new-st-class").value.trim() || "Halaqah Baru";
           const teacherId = root.querySelector("#new-st-teacher").value;
           const parentId = root.querySelector("#new-st-parent").value;
-          if (!name) {
-            showToast("Nama siswa wajib diisi.");
+          if (!name || !email || password.length < 12 || !teacherId || !parentId) {
+            showToast("Lengkapi nama, email, kata sandi minimal 12 karakter, guru, dan wali.");
             return;
           }
           const newId = uid("u_siswa");
+          try {
+            const result = await saveUserToDrive({ id:newId, role:"siswa", name, email, className, teacherId, parentId }, password);
+            if (!result.ok) throw new Error(result.error || "Gagal menyimpan akun.");
+          } catch (error) {
+            showToast(`Akun gagal ditambahkan: ${error.message}`);
+            return;
+          }
           updateState((st) => {
             st.users.push({
               id: newId,
@@ -590,7 +602,7 @@ function renderAdminBooks(container) {
       const res = await syncBooksFromDrive();
       showToast(
         res.local
-          ? `Mode Prototipe: ${res.count} buku dari folder Buku ajar sudah termuat.`
+          ? `${res.count} buku dari folder Buku ajar sudah termuat.`
           : "Sinkronisasi katalog Google Drive selesai."
       );
     } catch (err) {

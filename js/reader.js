@@ -15,6 +15,7 @@ import {
 } from "./store.js";
 import {
   fetchPdfBase64FromDrive,
+  fetchAnnotationFromDrive,
   isGasConnected,
   saveAnnotationToDrive,
   saveTemplateToDrive,
@@ -210,6 +211,7 @@ export function mountInteractiveReader(
   const maskTools = ["word", "ayah", "blur"];
   if (maskTools.includes(local.tool) && !calibrated()) local.tool = "pan";
   let cached = null;
+  const annotationLoads = new Set();
   let renderTask = null;
   let localDoc = null;
   container.disposeReader = () => {
@@ -941,6 +943,15 @@ export function mountInteractiveReader(
     const optionsOpen = $(".reader-options")?.open;
     const state = getState();
     const book = currentBook();
+    const annotationKey = getAnnotationKey(studentId, local.bookId, local.page);
+    if (!editable && !followTeacherMode && studentId && isGasConnected() && !annotationLoads.has(annotationKey)) {
+      annotationLoads.add(annotationKey);
+      fetchAnnotationFromDrive(studentId, local.bookId, local.page).then((remoteData) => {
+        if (!remoteData || !container.isConnected) return;
+        updateStateQuiet((current) => { current.annotations[annotationKey] = remoteData; });
+        if (local.bookId + ":" + local.page === previousKey) render();
+      }).catch((error) => console.warn("Gagal memuat anotasi GAS:", error));
+    }
     const pageData = getPageAnnotations(studentId, local.bookId, local.page);
     const pins = pageData.pins || [];
     const strokes = pageData.strokes || [];
