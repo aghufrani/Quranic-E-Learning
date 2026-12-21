@@ -1871,6 +1871,7 @@ export function mountInteractiveReader(
       }
       if (newPage) local.page = newPage;
       if (newMode) mode = newMode;
+      if (!editable && studentId) annotationLoads.delete(getAnnotationKey(studentId, local.bookId, local.page));
       if (editable) {
         updateStateQuiet(s => {
           if (s.activeSession?.id !== sessionId) return;

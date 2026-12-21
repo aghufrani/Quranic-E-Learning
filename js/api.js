@@ -1,6 +1,6 @@
 // Google Apps Script connector for authenticated account and learning data.
 
-import { getState, updateState } from "./store.js";
+import { getState, updateState, updateStateRemote } from "./store.js";
 
 export function isGasConnected() {
   return Boolean(getState().gasUrl && getState().gasUrl.trim().startsWith("https://"));
@@ -30,7 +30,7 @@ async function gasRequest(action, payload = null) {
 
 async function authenticatedGet(action, token) {
   const { gasUrl } = getState();
-  const res = await fetch(`${gasUrl.trim()}?action=${action}&token=${encodeURIComponent(token)}`);
+  const res = await fetch(`${gasUrl.trim()}?action=${action}&token=${encodeURIComponent(token)}&t=${Date.now()}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || "Gagal memuat data akun.");
@@ -49,7 +49,15 @@ async function loadAccountData(token) {
   } catch (error) {
     if (!String(error.message).includes("tidak dikenal")) throw error;
   }
-  return { users: accountData.users || [], sessions: sessionData.sessions || [], schedules };
+  let activeSession = null;
+  try {
+    const liveData = await authenticatedGet("getActiveSession", token);
+    activeSession = liveData.record?.session || null;
+    if (activeSession && liveData.record.updatedAt) activeSession.remoteUpdatedAt = liveData.record.updatedAt;
+  } catch (error) {
+    if (!String(error.message).includes("tidak dikenal")) throw error;
+  }
+  return { users: accountData.users || [], sessions: sessionData.sessions || [], schedules, activeSession };
 }
 
 export async function loginToGas(email, password) {
@@ -73,9 +81,9 @@ export async function loginToGas(email, password) {
         ? account.users : [...account.users, result.user];
       state.sessions = account.sessions;
       state.schedules = account.schedules;
+      state.activeSession = account.activeSession;
       state.annotations = {};
       state.tajwidProgress = {};
-      state.activeSession = null;
     });
     syncBooksFromDrive().catch((err) => console.warn("Gagal memperbarui daftar buku:", err));
   } catch (err) {
@@ -99,6 +107,7 @@ export async function restoreGasSession() {
       state.users = account.users;
       state.sessions = account.sessions;
       state.schedules = account.schedules;
+      state.activeSession = account.activeSession;
       state.currentUserId = user.id;
       state.annotations = {};
       state.tajwidProgress = {};
@@ -121,6 +130,10 @@ export async function restoreGasSession() {
 
 export async function logoutFromGas() {
   const { authToken, gasUrl } = getState();
+  const live = getState().activeSession;
+  if (authToken && live?.teacherId === getState().currentUserId) {
+    await gasRequest("clearActiveSession", { studentId:live.studentId, sessionId:live.id }).catch(() => {});
+  }
   if (authToken && gasUrl) {
     await fetch(gasUrl.trim(), {
       method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -139,6 +152,30 @@ export async function logoutFromGas() {
     state.activeSession = null;
     state.activeRoute = "dashboard";
   });
+}
+
+export async function fetchActiveSession(token = getState().authToken) {
+  const data = await authenticatedGet("getActiveSession", token);
+  const session = data.record?.session || null;
+  if (session && data.record.updatedAt) session.remoteUpdatedAt = data.record.updatedAt;
+  return session;
+}
+
+export async function pollActiveSession() {
+  const state = getState();
+  if (state.users.find((user) => user.id === state.currentUserId)?.role !== "siswa") return;
+  const remote = await fetchActiveSession();
+  const current = getState().activeSession;
+  if ((remote?.id || null) === (current?.id || null) && (remote?.remoteUpdatedAt || "") === (current?.remoteUpdatedAt || "")) return;
+  updateStateRemote((next) => { next.activeSession = remote; });
+}
+
+export async function publishActiveSession(session) {
+  return gasRequest("saveActiveSession", { session });
+}
+
+export async function clearActiveSession(studentId, sessionId) {
+  return gasRequest("clearActiveSession", { studentId, sessionId });
 }
 
 export async function testGasConnection(urlToTest) {

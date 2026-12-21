@@ -321,6 +321,12 @@ export function updateStateQuiet(mutator) {
   persist();
 }
 
+export function updateStateRemote(mutator) {
+  mutator(state);
+  persist();
+  listeners.forEach((fn) => fn(state, true));
+}
+
 export function resetDemoData() {
   const keepUser = state.currentUserId;
   state = createDefaultState();

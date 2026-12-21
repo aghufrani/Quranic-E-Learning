@@ -228,9 +228,8 @@ function resetAndProvisionClientTestAccounts() {
   function addRoleIfMissing(role, name, email, classOrTitle, teacherId, parentId) {
     var current = userTable_();
     if (current.rows.some(function (row) { return String(row[current.headers.indexOf("role")]) === role; })) return;
-    if (current.rows.some(function (row) { return String(row[current.headers.indexOf("email")] || "").toLowerCase() === email; })) {
-      throw new Error("Email " + email + " telah dipakai. Ubah email test pada helper ini sebelum menjalankan.");
-    }
+    var usedEmails = current.rows.map(function (row) { return String(row[current.headers.indexOf("email")] || "").toLowerCase(); });
+    if (usedEmails.indexOf(email.toLowerCase()) >= 0) email = email.replace("@", "." + Utilities.getUuid().slice(0, 5) + "@");
     var record = { id:"u_test_" + role + "_" + Utilities.getUuid().slice(0, 8), role:role, name:name, email:email, class_or_title:classOrTitle || "", teacher_id:teacherId || "", parent_id:parentId || "" };
     current.sheet.appendRow(current.headers.map(function (header) { return record[header] || ""; }));
   }
@@ -314,6 +313,31 @@ function doGet(e) {
         return { id:r[0], studentId:r[1], teacherId:r[2], date:r[3], startedAt:r[4], endedAt:r[5], durationSec:r[6], modeType:r[7], punctuality:JSON.parse(r[8] || "{}"), modules:{tahsin:JSON.parse(r[9] || "null"),tahfidz:JSON.parse(r[10] || "null")}, errorSummary:JSON.parse(r[11] || "{}"), teacherNote:r[12], nextTarget:r[13], tajwidOral:JSON.parse(r[17] || "null") };
       }).filter(function (s) { return actor.role === "admin" || (actor.role === "guru" && String(s.teacherId) === String(actor.id)) || canAccessStudent_(actor, s.studentId); });
       return jsonOut_({ ok: true, sessions: sessions });
+    }
+
+    if (action === "getActiveSession") {
+      var actorLive = requireAuth_(e.parameter.token);
+      var liveUsers = userTable_();
+      var liveCandidates = liveUsers.rows.map(function (row) { return userFromRow_(liveUsers.headers, row); }).filter(function (u) {
+        if (actorLive.role === "siswa") return String(u.id) === String(actorLive.id);
+        if (actorLive.role === "guru") return u.role === "siswa" && String(u.teacher_id || "") === String(actorLive.id);
+        if (actorLive.role === "wali") return u.role === "siswa" && String(u.parent_id || "") === String(actorLive.id);
+        return actorLive.role === "admin" && u.role === "siswa";
+      });
+      for (var li = 0; li < liveCandidates.length; li++) {
+        var liveJson = PropertiesService.getScriptProperties().getProperty("active-session:" + liveCandidates[li].id);
+        if (liveJson) {
+          var liveRecord = JSON.parse(liveJson);
+          if (Date.now() - new Date(liveRecord.updatedAt).getTime() > 120000) {
+            PropertiesService.getScriptProperties().deleteProperty("active-session:" + liveCandidates[li].id);
+            continue;
+          }
+          if (actorLive.role === "siswa" || actorLive.role === "wali" || actorLive.role === "admin" || String(liveRecord.session.teacherId) === String(actorLive.id)) {
+            return jsonOut_({ ok: true, record: liveRecord });
+          }
+        }
+      }
+      return jsonOut_({ ok: true, record: null });
     }
 
     if (action === "getBookPdf") {
@@ -541,6 +565,26 @@ function doPost(e) {
         JSON.stringify(s.tajwidOral || null),
       ]);
       return jsonOut_({ ok: true, sessionId: s.id });
+    }
+
+    if (action === "saveActiveSession") {
+      var liveSession = body.session;
+      if (actor.role !== "guru" || !liveSession || String(actor.id) !== String(liveSession.teacherId) || !canAccessStudent_(actor, liveSession.studentId)) throw new Error("FORBIDDEN");
+      var livePayload = JSON.stringify({ session:liveSession, updatedAt:new Date().toISOString() });
+      if (Utilities.newBlob(livePayload).getBytes().length > 8500) throw new Error("Ukuran sesi langsung melebihi batas sinkronisasi.");
+      PropertiesService.getScriptProperties().setProperty("active-session:" + liveSession.studentId, livePayload);
+      return jsonOut_({ ok: true, updatedAt:JSON.parse(livePayload).updatedAt });
+    }
+
+    if (action === "clearActiveSession") {
+      if (actor.role !== "guru" || !body.studentId || !body.sessionId || !canAccessStudent_(actor, body.studentId)) throw new Error("FORBIDDEN");
+      var scriptProperties = PropertiesService.getScriptProperties();
+      var currentLive = scriptProperties.getProperty("active-session:" + body.studentId);
+      if (currentLive) {
+        var currentLiveRecord = JSON.parse(currentLive);
+        if (String(currentLiveRecord.session.id) === String(body.sessionId) && String(currentLiveRecord.session.teacherId) === String(actor.id)) scriptProperties.deleteProperty("active-session:" + body.studentId);
+      }
+      return jsonOut_({ ok: true });
     }
 
     return jsonOut_({ ok: false, error: "Action POST tidak dikenal: " + action });

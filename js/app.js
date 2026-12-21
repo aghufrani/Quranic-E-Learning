@@ -1,8 +1,8 @@
 // Main Application Shell, Router, Sidebar Navigation & Quick Role Switcher
 import { leaveReader } from "./reader.js";
 import { icon } from "./icons.js";
-import { getCurrentUser, getState, subscribe, updateState } from "./store.js";
-import { isGasConnected, logoutFromGas, restoreGasSession } from "./api.js";
+import { getCurrentUser, getState, subscribe, updateState, updateStateRemote } from "./store.js";
+import { clearActiveSession, fetchActiveSession, isGasConnected, logoutFromGas, publishActiveSession, restoreGasSession } from "./api.js";
 import { esc, initials } from "./ui.js";
 import { renderLogin } from "./views/login.js";
 import { renderAdminView } from "./views/admin.js";
@@ -64,6 +64,109 @@ document.addEventListener("keydown", e => {
 });
 
 let lastScreen = "";
+let livePollTimer = null;
+let liveHeartbeatTimer = null;
+let livePublishTimer = null;
+let pendingLiveSession = null;
+let publishingLiveSession = false;
+let lastPublishedSession = "";
+let teacherSessionId = null;
+let teacherStudentId = null;
+let livePollInFlight = false;
+
+function queueLivePublish(session) {
+  pendingLiveSession = session ? structuredClone(session) : null;
+  clearTimeout(livePublishTimer);
+  livePublishTimer = setTimeout(async () => {
+    if (publishingLiveSession || !pendingLiveSession) return;
+    publishingLiveSession = true;
+    try {
+      while (pendingLiveSession) {
+        const next = pendingLiveSession;
+        pendingLiveSession = null;
+        if (next.operation === "clear") {
+          await clearActiveSession(next.studentId, next.sessionId);
+          lastPublishedSession = "";
+          continue;
+        }
+        const serialized = JSON.stringify(next);
+        if (serialized === lastPublishedSession) continue;
+        await publishActiveSession(next);
+        lastPublishedSession = serialized;
+      }
+    } catch (error) {
+      console.warn("Sinkronisasi sesi guru gagal:", error);
+    } finally {
+      publishingLiveSession = false;
+    }
+  }, 350);
+}
+
+function queueLiveClear(studentId, sessionId) {
+  pendingLiveSession = { operation:"clear", studentId, sessionId };
+  clearTimeout(livePublishTimer);
+  livePublishTimer = setTimeout(() => {
+    if (publishingLiveSession) return;
+    publishingLiveSession = true;
+    const operation = pendingLiveSession;
+    pendingLiveSession = null;
+    Promise.resolve(operation && operation.operation === "clear" ? clearActiveSession(operation.studentId, operation.sessionId) : null)
+      .catch((error) => console.warn("Gagal mengakhiri sesi remote:", error))
+      .finally(() => { lastPublishedSession = ""; publishingLiveSession = false; });
+  }, 350);
+}
+
+function pollStudentLiveSession() {
+  if (livePollInFlight) return;
+  livePollInFlight = true;
+  fetchActiveSession()
+    .then((remote) => {
+      const current = getState().activeSession;
+      if ((remote?.id || null) === (current?.id || null) && (remote?.remoteUpdatedAt || "") === (current?.remoteUpdatedAt || "")) return;
+      updateStateRemote((state) => { state.activeSession = remote; });
+    })
+    .catch((error) => console.warn("Sinkronisasi sesi siswa gagal:", error))
+    .finally(() => { livePollInFlight = false; });
+}
+
+function syncSessionAcrossDevices(state) {
+  const user = state.users.find((entry) => entry.id === state.currentUserId);
+  if (!user || !state.authToken) {
+    clearInterval(livePollTimer); livePollTimer = null;
+    clearInterval(liveHeartbeatTimer); liveHeartbeatTimer = null;
+    clearTimeout(livePublishTimer); livePublishTimer = null;
+    teacherSessionId = null; lastPublishedSession = ""; pendingLiveSession = null;
+    return;
+  }
+  if (user.role === "guru") {
+    clearInterval(livePollTimer); livePollTimer = null;
+    const active = state.activeSession?.teacherId === user.id ? state.activeSession : null;
+    if (active) {
+      if (teacherSessionId !== active.id) { teacherSessionId = active.id; teacherStudentId = active.studentId; lastPublishedSession = ""; }
+      queueLivePublish(active);
+      if (!liveHeartbeatTimer) liveHeartbeatTimer = setInterval(() => {
+        const latest = getState();
+        if (latest.currentUserId === user.id && latest.activeSession?.teacherId === user.id) queueLivePublish(latest.activeSession);
+      }, 20000);
+    } else if (teacherSessionId) {
+      const previousId = teacherSessionId;
+      const previousStudentId = teacherStudentId;
+      teacherSessionId = null; lastPublishedSession = ""; pendingLiveSession = null;
+      clearTimeout(livePublishTimer); livePublishTimer = null;
+      if (previousStudentId) queueLiveClear(previousStudentId, previousId);
+      teacherStudentId = null;
+      clearInterval(liveHeartbeatTimer); liveHeartbeatTimer = null;
+    }
+    return;
+  }
+  clearInterval(liveHeartbeatTimer); liveHeartbeatTimer = null;
+  if (user.role === "siswa" && !livePollTimer) {
+    pollStudentLiveSession();
+    livePollTimer = setInterval(pollStudentLiveSession, 2500);
+  } else if (user.role !== "siswa") {
+    clearInterval(livePollTimer); livePollTimer = null;
+  }
+}
 function renderApp(_, remote = false) {
   const root = document.getElementById("app");
   if (!root) return;
@@ -239,5 +342,7 @@ function renderApp(_, remote = false) {
 }
 
 subscribe(renderApp);
+subscribe(syncSessionAcrossDevices);
 renderApp();
 restoreGasSession();
+syncSessionAcrossDevices(getState());
