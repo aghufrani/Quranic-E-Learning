@@ -52,7 +52,7 @@ import {
   isIqroBook,
   isUmmiBook,
 } from "../bookCalibration.js";
-import { mountInteractiveReader } from "../reader.js";
+import { mountInteractiveReader } from "../reader.js?v=live-sync-20261222";
 import {
   categoryMeta,
   esc,

@@ -1,5 +1,5 @@
 // Main Application Shell, Router, Sidebar Navigation & Quick Role Switcher
-import { leaveReader } from "./reader.js";
+import { leaveReader } from "./reader.js?v=live-sync-20261222";
 import { icon } from "./icons.js";
 import { getCurrentUser, getState, subscribe, updateState, updateStateRemote } from "./store.js";
 import { clearActiveSession, fetchActiveSession, logoutFromGas, publishActiveSession, restoreGasSession } from "./api.js";

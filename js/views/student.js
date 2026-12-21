@@ -19,7 +19,7 @@ import {
   STEP_META,
   updateState,
 } from "../store.js";
-import { mountInteractiveReader } from "../reader.js";
+import { mountInteractiveReader } from "../reader.js?v=live-sync-20261222";
 import { categoryMeta, esc, gradeBadge, modeBadge, showToast } from "../ui.js";
 
 let reviewContext = {
