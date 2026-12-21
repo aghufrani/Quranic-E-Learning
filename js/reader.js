@@ -12,6 +12,7 @@ import {
   getState,
   uid,
   updateStateQuiet,
+  updateStateRemote,
 } from "./store.js";
 import {
   fetchPdfBase64FromDrive,
@@ -792,7 +793,8 @@ export function mountInteractiveReader(
   }
 
   function hiddenWords() {
-    return editable || followTeacherMode ? data().wordMask || [] : local.practice.get(local.page) || [];
+    const teacherAllowsAnnotations = !followTeacherMode || getState().activeSession?.showAnnotationsOnStudent !== false;
+    return editable || (followTeacherMode && teacherAllowsAnnotations) ? data().wordMask || [] : local.practice.get(local.page) || [];
   }
 
   function paintMasks(message) {
@@ -952,10 +954,11 @@ export function mountInteractiveReader(
         if (local.bookId + ":" + local.page === previousKey) render();
       }).catch((error) => console.warn("Gagal memuat anotasi GAS:", error));
     }
+    const annotationsVisible = !followTeacherMode || state.activeSession?.showAnnotationsOnStudent !== false;
     const pageData = getPageAnnotations(studentId, local.bookId, local.page);
-    const pins = pageData.pins || [];
-    const strokes = pageData.strokes || [];
-    const blurRegions = pageData.blurRegions || [];
+    const pins = annotationsVisible ? pageData.pins || [] : [];
+    const strokes = annotationsVisible ? pageData.strokes || [] : [];
+    const blurRegions = annotationsVisible ? pageData.blurRegions || [] : [];
     const annotatedPages = getAnnotatedPagesForBook(studentId, local.bookId);
     const rot = currentRotation();
 
@@ -1171,7 +1174,11 @@ export function mountInteractiveReader(
               </div>
             </div>
           </div>
-          ${!followTeacherMode && showAyatBlurTools ? readerDock(local,editable,showAyatBlurTools,strokes,pins,blurRegions) : ""}
+          ${!followTeacherMode && showAyatBlurTools ? readerDock(
+            local, editable, showAyatBlurTools, strokes, pins, blurRegions,
+            state.activeSession?.showAnnotationsOnStudent !== false,
+            Boolean(editable && sessionId && state.activeSession?.id === sessionId),
+          ) : ""}
           </div>
 
           ${
@@ -1457,6 +1464,18 @@ export function mountInteractiveReader(
       render();
     }
     container.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => useTool(b.dataset.tool));
+    $("#reader-toggle-student-annotations")?.addEventListener("click", (event) => {
+      const visible = getState().activeSession?.showAnnotationsOnStudent !== false;
+      const next = !visible;
+      updateStateRemote((st) => {
+        if (st.activeSession?.id === sessionId) st.activeSession.showAnnotationsOnStudent = next;
+      });
+      const button = event.currentTarget;
+      button.setAttribute("aria-pressed", String(next));
+      button.title = next ? "Sembunyikan anotasi dari layar siswa" : "Tampilkan anotasi di layar siswa";
+      button.innerHTML = `${icon(next ? "eye" : "eyeOff")}<span>Anotasi siswa: ${next ? "Tampil" : "Sembunyi"}</span>`;
+      showToast(next ? "Anotasi akan tampil di layar siswa." : "Anotasi disembunyikan dari layar siswa.");
+    });
     container.querySelectorAll("[data-open]").forEach(b => b.onclick = () => {
       const key = b.dataset.open;
       if (key === "mask" && !maskTools.includes(local.tool)) {

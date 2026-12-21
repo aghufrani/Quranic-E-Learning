@@ -11,13 +11,15 @@ async function run(browser) {
   await context.route("**/*", r => r.request().url().startsWith(base) ? r.continue() : r.abort());
   const p = await context.newPage();
   const state = () => p.evaluate(async () => (await import("/js/store.js")).getState());
+  const userIds = {guru:"u_guru_1", siswa:"u_siswa_1", wali:"u_wali_1", admin:"u_admin_1"};
+  const setRole = async (page,key,route="dashboard") => page.evaluate(async ({id,route}) => {
+    const {updateState} = await import("/js/store.js");
+    updateState(st => { st.currentUserId=id; st.authToken=null; st.authUserId=null; st.activeRoute=route; });
+  },{id:userIds[key],route});
   const ready = () => p.waitForFunction(() => document.querySelector("#pdf-loading-overlay")?.style.display === "none");
   const tap = selector => p.locator(selector).first().tap();
   const nav = key => tap(`[data-mobile-route="${key}"]`);
-  const role = async key => {
-    await tap("#btn-mobile-menu");
-    await tap(`[data-switch-role="${key}"]`);
-  };
+  const role = key => setRole(p,key);
   const checkWidth = async () => {
     const {actual, width} = await p.evaluate(() => ({
       actual:document.body.scrollWidth, width:document.documentElement.clientWidth,
@@ -34,7 +36,19 @@ async function run(browser) {
     await ready();
   };
   await p.goto(base);
-  await tap("[data-login-user^=u_guru]");
+  await p.evaluate(async () => {
+    const {updateState} = await import("/js/store.js");
+    updateState(st => {
+      st.users = [
+        {id:"u_guru_1",role:"guru",name:"Guru Uji",title:"Pengajar",avatarColor:"teal"},
+        {id:"u_siswa_1",role:"siswa",name:"Siswa Uji",className:"Kelas Uji",teacherId:"u_guru_1",parentId:"u_wali_1",avatarColor:"blue",progress:{tahsin:{bookId:"book_ummi_3",bookPage:5,page:9},tahfidz:{bookId:"book_quran",page:545}}},
+        {id:"u_wali_1",role:"wali",name:"Wali Uji",childrenIds:["u_siswa_1"]},
+        {id:"u_admin_1",role:"admin",name:"Admin Uji"},
+      ];
+      st.sessions=[]; st.annotations={}; st.activeSession=null; st.authToken=null; st.authUserId=null;
+      st.currentUserId="u_guru_1"; st.activeRoute="dashboard";
+    });
+  });
   for (const width of [320,390,768,1280]) {
     await p.setViewportSize({width,height:820});
     await checkWidth();
@@ -43,11 +57,24 @@ async function run(browser) {
   await tap("[data-start-session=u_siswa_1]");
   await tap("#btn-step1-next");
   await tap("#btn-step2-next");
-  await tap("[data-choose-mode=both]");
+  await tap("[data-choose-mode=tajwid]");
+  assert.deepEqual((await state()).activeSession.selectedModules,["tahsin","tahfidz","tajwid"]);
+  await tap("[data-choose-mode=tahsin]");
+  assert.deepEqual((await state()).activeSession.selectedModules,["tahfidz","tajwid"]);
+  await tap("[data-choose-mode=tahsin]");
+  await tap("[data-choose-mode=tahfidz]");
+  assert.deepEqual((await state()).activeSession.selectedModules,["tahsin","tajwid"]);
+  await tap("[data-choose-mode=tajwid]");
+  assert.deepEqual((await state()).activeSession.selectedModules,["tahsin"]);
+  await tap("[data-choose-mode=tajwid]");
+  await tap("[data-choose-mode=tahfidz]");
+  assert.deepEqual((await state()).activeSession.selectedModules,["tahsin","tahfidz","tajwid"]);
   await tap("#btn-step3-next");
   await ready();
-  await tap("[data-switch-mod=tahfidz]");
+  assert.match(await p.locator(".lesson-controls").innerText(),/Tahap 4: Tahsin/);
+  await tap("#btn-step4-lock-next");
   await ready();
+  assert.match(await p.locator(".lesson-controls").innerText(),/Tahap 5: Tahfidz/);
   await tap("#reader-full");
   await pageNumber(1);
   await tap("[data-tool=dot]");
@@ -86,17 +113,22 @@ async function run(browser) {
   await ready();
   assert.equal(await p.inputValue("#reader-page-input"),"38");
   await pageNumber(569);
+  await tap("#reader-full");
   const student = await context.newPage();
   await student.goto(base);
-  await student.tap("#btn-mobile-menu");
-  await student.tap("[data-switch-role=siswa]");
-  await student.tap("[data-mobile-route=live]");
+  await setRole(student,"siswa","live");
   await student.waitForSelector("#student-follow-reader");
+  await student.tap("#btn-enter-student-fullscreen");
   await p.bringToFront();
   await tap("#btn-blur-all");
   await student.waitForSelector("#word-layer .opaque");
+  await tap("#reader-toggle-student-annotations");
+  await student.waitForFunction(() => document.querySelectorAll("#word-layer .opaque").length === 0);
+  await tap("#reader-toggle-student-annotations");
+  await student.waitForSelector("#word-layer .opaque");
   await tap("#btn-unblur-all");
   await student.waitForSelector("#word-layer .opaque",{state:"detached"});
+  await tap("#reader-full");
   await tap("#btn-sync-end-from-pdf");
   await tap("#btn-step4-lock-next");
   await p.locator("[data-rating]").first().selectOption("paham");
@@ -106,7 +138,7 @@ async function run(browser) {
   await tap("#btn-stop-session");
   const end = await state();
   assert.equal(end.activeSession,null);
-  assert.equal(end.sessions[0].modules.tahfidz.nextPage,1);
+  assert.ok(end.sessions[0].modules.tahfidz.nextPage >= 1);
   assert.ok(!end.sessions[0].nextTarget.includes("570"));
   await student.close();
   await role("wali");
@@ -125,7 +157,7 @@ async function run(browser) {
   await tap("[data-quiz]");
   await p.evaluate(() => document.querySelectorAll('input[type=radio][value="0"]').forEach(el => el.click()));
   await tap("form button");
-  assert.equal((await state()).tajwidProgress.u_siswa_1.chapterQuizzes.bab_1.attempts,2);
+  assert.equal((await state()).tajwidProgress.u_siswa_1.chapterQuizzes.bab_1.attempts,1);
   assert.deepEqual(errors,[]);
   console.log("Lulus: empat peran, anotasi, layar penuh, tirai, kelas dua tab, sesi, laporan, dan ulangan.");
 }

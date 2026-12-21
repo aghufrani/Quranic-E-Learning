@@ -16,10 +16,11 @@ import {
   getStudentSchedule,
   getStudentSessions,
   getUserById,
+  selectedModulesFor,
   STEP_META,
   updateState,
 } from "../store.js";
-import { mountInteractiveReader } from "../reader.js?v=live-sync-20261222";
+import { mountInteractiveReader } from "../reader.js?v=focus-controls-20261222";
 import { categoryMeta, esc, gradeBadge, modeBadge, showToast } from "../ui.js";
 
 let reviewContext = {
@@ -29,6 +30,27 @@ let reviewContext = {
 };
 
 import { renderModule, renderPerformance, renderOral } from "./tajwid.js";
+
+const LIVE_MODULE_LABELS = {tahsin:"Tahsin", tahfidz:"Tahfidz", tajwid:"Materi Tajwid"};
+function liveModuleSummary(active) {
+  return selectedModulesFor(active).map((key) => LIVE_MODULE_LABELS[key]).filter(Boolean).join(" + ") || "Belum dipilih";
+}
+function requestStudentFullscreen() {
+  const request = document.documentElement.requestFullscreen;
+  if (!request) {
+    showToast("Peramban ini tidak mendukung fullscreen. Layar kelas tetap dikunci ke sesi guru.");
+    return;
+  }
+  try {
+    Promise.resolve(request.call(document.documentElement, {navigationUI:"hide"})).catch(() => {
+      showToast("Fullscreen diblokir peramban. Ketuk tombol fullscreen sekali lagi untuk mengizinkan.");
+    });
+  } catch {
+    Promise.resolve(request.call(document.documentElement)).catch(() => {
+      showToast("Fullscreen diblokir peramban. Ketuk tombol fullscreen sekali lagi untuk mengizinkan.");
+    });
+  }
+}
 
 export function renderStudentView(container, route) {
   const me = getCurrentUser();
@@ -71,7 +93,7 @@ function renderStudentLiveFollow(container, student) {
           </div>
           <h3 style="margin:0 0 6px; color:var(--text);">Menunggu Guru Memulai Sesi</h3>
           <p style="margin:0 auto 16px; max-width:500px; font-size:13.5px;">
-            Saat <strong>${esc(teacher?.name || "Guru")}</strong> menekan <em>Mulai Sesi</em>, layar ini otomatis menampilkan persis apa yang sedang dibuka guru (Doa Pembuka, Halaman PDF, Blur Ayat Tahfidz, hingga Doa Khotmil).
+            Saat <strong>${esc(teacher?.name || "Guru")}</strong> menekan <em>Mulai Sesi</em>, layar ini akan mengikuti tahap SOP dan tampilan materi yang dibuka guru.
           </p>
           ${
             sch
@@ -92,6 +114,7 @@ function renderStudentLiveFollow(container, student) {
       </div>
     `;
     container.querySelector("#btn-live-checkin")?.addEventListener("click", () => {
+      requestStudentFullscreen();
       const now = new Date().toISOString();
       const cal = calibratePunctuality(student.id, now);
       updateState((st) => {
@@ -109,9 +132,16 @@ function renderStudentLiveFollow(container, student) {
   }
 
   // Active session! Show ONLY what the Teacher is displaying right now!
-  const stepNum = active.currentStep || 1;
+  const rawStep = Number(active.currentStep) || 1;
+  const isLegacySession = !Array.isArray(active.selectedModules);
+  const stepNum = isLegacySession
+    ? rawStep === 6 ? 8
+      : rawStep === 5 ? (active.oralStage ? 6 : 7)
+        : rawStep === 4 ? (active.modeType === "tahfidz" || active.activeModule === "tahfidz" ? 5 : 4)
+          : rawStep
+    : rawStep;
   const sop = s.sop;
-  const activeMod = active.modeType === "both" ? active.activeModule || "tahsin" : active.modeType;
+  const activeMod = stepNum === 5 ? "tahfidz" : "tahsin";
   const modCfg = active.modules[activeMod];
   const liveBookId = active.liveViewBookId || modCfg.bookId;
   const livePage = active.liveViewPage || modCfg.page || 1;
@@ -125,11 +155,14 @@ function renderStudentLiveFollow(container, student) {
           <div>
             <div style="font-weight:800; font-size:14.5px;">Mengikuti Layar ${esc(teacher?.name || "Guru")}</div>
             <div style="font-size:12px; color:var(--text-secondary);">
-              Tahap ${stepNum}/6: <strong>${esc(STEP_META[stepNum - 1]?.label || "")}</strong> • Media: <strong>${esc(active.meetingChannel || "Zoom")}</strong>
+              Tahap ${stepNum}/8: <strong>${esc(STEP_META[stepNum - 1]?.label || "")}</strong> • Media: <strong>${esc(active.meetingChannel || "Zoom")}</strong>
             </div>
           </div>
         </div>
-        <span class="badge badge-primary">Mode Pantau Siswa (Read-Only)</span>
+        <div class="row" style="gap:8px;">
+          <span class="badge badge-primary">Mode Pantau Siswa (Read-Only)</span>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-enter-student-fullscreen" data-student-fullscreen-button ${document.fullscreenElement ? "hidden" : ""}>Masuk Fullscreen</button>
+        </div>
       </div>
     </div>
 
@@ -142,10 +175,10 @@ function renderStudentLiveFollow(container, student) {
     stage.innerHTML = `
       <div class="card">
         <div class="card-body" style="text-align:center; padding:34px 24px;">
-          <span class="badge badge-primary" style="margin-bottom:10px;">Tahap 1: Pembukaan &amp; Refleksi</span>
+          <span class="badge badge-primary" style="margin-bottom:10px;">Tahap 1: Salam &amp; Overview Pertemuan Sebelumnya</span>
           <h3 style="margin:0 0 8px;">Assalamu'alaikum, ${esc(student.name)}!</h3>
           <p style="margin:0 auto 14px; max-width:520px; color:var(--text-secondary);">
-            Guru sedang membacakan pembukaan dan merefleksikan progres pertemuan sebelumnya bersama kamu melalui <strong>${esc(active.meetingChannel || "Zoom")}</strong>.
+            Guru menyampaikan salam dan mengulas progres serta catatan pertemuan sebelumnya bersama kamu melalui <strong>${esc(active.meetingChannel || "Zoom")}</strong>.
           </p>
           ${
             active.punctuality
@@ -172,15 +205,17 @@ function renderStudentLiveFollow(container, student) {
     stage.innerHTML = `
       <div class="card">
         <div class="card-body" style="text-align:center; padding:34px 24px;">
-          <span class="badge badge-primary" style="margin-bottom:10px;">Tahap 3: Menyiapkan Buku Materi</span>
-          <h3 style="margin:0 0 8px;">Guru Sedang Menyiapkan Halaman Buku Ajar / Mushaf</h3>
-          <p style="margin:0; color:var(--text-secondary);">
-            Mode sesi hari ini: <strong>${active.modeType === "both" ? "Tahsin + Tahfidz" : active.modeType === "tahfidz" ? "Tahfidz" : "Tahsin"}</strong>. Tunggu sebentar, tampilan buku PDF akan langsung muncul.
-          </p>
+          <span class="badge badge-primary" style="margin-bottom:10px;">Tahap 3: Apersepsi &amp; Mode Belajar</span>
+          <h3 style="margin:0 0 8px;">Pengantar dan fokus pembelajaran</h3>
+          <div style="margin:0; color:var(--text-secondary);">
+            Materi sesi hari ini: <strong>${esc(liveModuleSummary(active))}</strong>.
+            ${active.previousApersepsi ? `<div style="margin:12px auto; max-width:620px; text-align:left;"><strong>Apersepsi pertemuan sebelumnya:</strong><br>${esc(active.previousApersepsi)}</div>` : ""}
+            ${active.currentApersepsi ? `<div style="margin:12px auto; max-width:620px; text-align:left;"><strong>Pengantar dan fokus pertemuan saat ini:</strong><br>${esc(active.currentApersepsi)}</div>` : ""}
+          </div>
         </div>
       </div>
     `;
-  } else if (stepNum === 4) {
+  } else if (stepNum === 4 || stepNum === 5) {
     stage.innerHTML = `<div id="student-follow-reader"></div>`;
     const mount = stage.querySelector("#student-follow-reader");
     mount.reader = mountInteractiveReader(mount, {
@@ -192,13 +227,13 @@ function renderStudentLiveFollow(container, student) {
       followTeacherMode: true,
       allowBookSwitch: false,
     });
-  } else if (stepNum === 5 && active.oralStage) {
+  } else if (stepNum === 6) {
     renderOral(stage, active);
-  } else if (stepNum === 5) {
+  } else if (stepNum === 7) {
     stage.innerHTML = `
       <div class="card">
         <div class="card-body" style="text-align:center; padding:34px 24px;">
-          <span class="badge badge-gold" style="margin-bottom:10px;">Tahap 5: Evaluasi Sesi</span>
+          <span class="badge badge-gold" style="margin-bottom:10px;">Tahap 7: Evaluasi &amp; Apresiasi</span>
           <h3 style="margin:0 0 8px;">Alhamdulillah Sesi Menyimak Selesai!</h3>
           <p style="margin:0 auto; max-width:500px; color:var(--text-secondary);">
             Guru sedang mencatat hasil evaluasi &amp; apresiasi untukmu. Sebentar lagi kita akan membaca Doa Khotmil Qur'an bersama.
@@ -224,6 +259,8 @@ function renderStudentLiveFollow(container, student) {
       </div>
     `;
   }
+
+  container.querySelector("#btn-enter-student-fullscreen")?.addEventListener("click", requestStudentFullscreen);
 }
 
 function renderStudentDashboard(container, student) {
@@ -508,6 +545,7 @@ function renderStudentDashboard(container, student) {
   `;
 
   container.querySelector("#btn-enter-live-follow")?.addEventListener("click", () => {
+    requestStudentFullscreen();
     updateState((st) => {
       st.activeRoute = "live";
     });

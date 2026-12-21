@@ -895,8 +895,9 @@ export function getAnnotatedBooksForStudent(studentId) {
 export function computeSessionRecommendation({ currentPins, modeType, tahsinGrade, tahfidzGrade }) {
   const summary = summarizePinErrors(currentPins);
   const activeGrades = [];
-  if (modeType === "tahsin" || modeType === "both") activeGrades.push(tahsinGrade || "");
-  if (modeType === "tahfidz" || modeType === "both") activeGrades.push(tahfidzGrade || "");
+  const modules = selectedModulesFor(modeType);
+  if (modules.includes("tahsin")) activeGrades.push(tahsinGrade || "");
+  if (modules.includes("tahfidz")) activeGrades.push(tahfidzGrade || "");
 
   const hasBelowMaqbul = activeGrades.some((g) => g && !isGradePassing(g));
 
@@ -934,6 +935,21 @@ export function computeSessionRecommendation({ currentPins, modeType, tahsinGrad
         : `Sangat baik! 0 Lahn Jali, lulus minimal Maqbul, dan hanya ${summary.total} catatan ringan. Sesi berikutnya otomatis dilanjutkan ke halaman berikutnya.`,
     suggestedPassed: true,
   };
+}
+
+export function selectedModulesFor(sessionOrMode) {
+  if (Array.isArray(sessionOrMode?.selectedModules)) {
+    return ["tahsin", "tahfidz", "tajwid"].filter((key) => sessionOrMode.selectedModules.includes(key));
+  }
+  const modeType = typeof sessionOrMode === "string" ? sessionOrMode : sessionOrMode?.modeType;
+  if (modeType === "both") return ["tahsin", "tahfidz"];
+  return String(modeType || "tahsin").split("+").filter((key) => ["tahsin", "tahfidz", "tajwid"].includes(key));
+}
+
+export function encodeSessionMode(modules) {
+  const selected = ["tahsin", "tahfidz", "tajwid"].filter((key) => modules.includes(key));
+  if (selected.length === 2 && selected.includes("tahsin") && selected.includes("tahfidz")) return "both";
+  return selected.join("+") || "tahsin";
 }
 
 /**
@@ -1029,10 +1045,12 @@ export function formatTimeId(iso) {
 }
 
 export const STEP_META = [
-  { num: 1, key: "opening", label: "Pembukaan & Refleksi" },
-  { num: 2, key: "opening_prayer", label: "Doa Pembuka" },
-  { num: 3, key: "mode_setup", label: "Lanjut / Ulang" },
-  { num: 4, key: "learning", label: "PDF & Tajwid Live" },
-  { num: 5, key: "evaluation", label: "Tajwid & Evaluasi" },
-  { num: 6, key: "closing", label: "Doa Khotmil & Stop" },
+  { num: 1, key: "opening", label: "Salam & Overview" },
+  { num: 2, key: "opening_prayer", label: "Doa" },
+  { num: 3, key: "mode_setup", label: "Apersepsi & Mode" },
+  { num: 4, key: "tahsin", label: "Tahsin" },
+  { num: 5, key: "tahfidz", label: "Tahfidz" },
+  { num: 6, key: "tajwid", label: "Tajwid" },
+  { num: 7, key: "evaluation", label: "Evaluasi & Apresiasi" },
+  { num: 8, key: "closing", label: "Penutupan" },
 ];

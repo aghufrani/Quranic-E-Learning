@@ -14,7 +14,7 @@ import {
   summarizePinErrors,
   updateState,
 } from "../store.js";
-import { mountInteractiveReader } from "../reader.js?v=live-sync-20261222";
+import { mountInteractiveReader } from "../reader.js?v=focus-controls-20261222";
 import { categoryMeta, esc, gradeBadge, modeBadge, openImageLightbox } from "../ui.js";
 
 let selectedChildId = null;

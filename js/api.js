@@ -157,10 +157,16 @@ export async function logoutFromGas() {
 }
 
 export async function fetchActiveSession(token = getState().authToken) {
+  const record = await fetchActiveSessionRecord(token);
+  return record?.session || null;
+}
+
+export async function fetchActiveSessionRecord(token = getState().authToken) {
   const data = await authenticatedGet("getActiveSession", token);
-  const session = data.record?.session || null;
+  const record = data.record || null;
+  const session = record?.session;
   if (session && data.record.updatedAt) session.remoteUpdatedAt = data.record.updatedAt;
-  return session;
+  return record;
 }
 
 export async function pollActiveSession() {
@@ -178,6 +184,10 @@ export async function publishActiveSession(session) {
 
 export async function clearActiveSession(studentId, sessionId) {
   return gasRequest("clearActiveSession", { studentId, sessionId });
+}
+
+export async function reportStudentFullscreenExit(sessionId, eventId) {
+  return gasRequest("reportFullscreenExit", { sessionId, eventId });
 }
 
 export async function testGasConnection(urlToTest) {

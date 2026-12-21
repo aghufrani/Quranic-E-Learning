@@ -1,9 +1,9 @@
 // Main Application Shell, Router, Sidebar Navigation & Quick Role Switcher
-import { leaveReader } from "./reader.js?v=live-sync-20261222";
+import { leaveReader } from "./reader.js?v=focus-controls-20261222";
 import { icon } from "./icons.js";
 import { getCurrentUser, getState, subscribe, updateState, updateStateRemote } from "./store.js";
-import { clearActiveSession, fetchActiveSession, logoutFromGas, publishActiveSession, restoreGasSession } from "./api.js";
-import { esc, initials } from "./ui.js";
+import { clearActiveSession, fetchActiveSession, fetchActiveSessionRecord, logoutFromGas, publishActiveSession, reportStudentFullscreenExit, restoreGasSession } from "./api.js";
+import { esc, initials, showToast } from "./ui.js";
 import { renderLogin } from "./views/login.js";
 import { renderAdminView } from "./views/admin.js";
 import { renderTeacherView, stopLocalTimer } from "./views/teacher.js";
@@ -64,15 +64,90 @@ document.addEventListener("keydown", e => {
 
 let lastScreen = "";
 let livePollTimer = null;
+let teacherFocusPollTimer = null;
 let liveHeartbeatTimer = null;
 let livePublishTimer = null;
 let pendingLiveSession = null;
+let pendingLiveHeartbeat = false;
 let publishingLiveSession = false;
 let lastPublishedSession = "";
 let teacherSessionId = null;
 let teacherStudentId = null;
 let livePollInFlight = false;
 let liveSyncError = "";
+let teacherFocusPollInFlight = false;
+let seenFocusSessionId = null;
+const seenFocusEventIds = new Set();
+let studentFullscreenSessionId = null;
+
+function focusEventId() {
+  return globalThis.crypto?.randomUUID?.() || `focus-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function pollTeacherFullscreenEvents(session) {
+  if (teacherFocusPollInFlight) return;
+  teacherFocusPollInFlight = true;
+  fetchActiveSessionRecord()
+    .then((record) => {
+      if (record?.session?.id !== session.id) return;
+      if (seenFocusSessionId !== session.id) {
+        seenFocusSessionId = session.id;
+        seenFocusEventIds.clear();
+      }
+      const student = getState().users.find((entry) => entry.id === session.studentId);
+      for (const event of record.focusEvents || []) {
+        if (event.type !== "fullscreen-exit" || seenFocusEventIds.has(event.id)) continue;
+        seenFocusEventIds.add(event.id);
+        showToast(`${student?.name || "Siswa"} keluar dari layar penuh.`);
+      }
+    })
+    .catch((error) => console.warn("Gagal memeriksa status fokus siswa:", error))
+    .finally(() => { teacherFocusPollInFlight = false; });
+}
+
+function currentStudentLiveSession() {
+  const state = getState();
+  const user = state.users.find((entry) => entry.id === state.currentUserId);
+  const session = state.activeSession;
+  return user?.role === "siswa" && session?.studentId === user.id ? session : null;
+}
+
+function reportFullscreenExit(sessionId, eventId, attempt = 0) {
+  reportStudentFullscreenExit(sessionId, eventId).catch((error) => {
+    if (attempt < 2 && currentStudentLiveSession()?.id === sessionId) {
+      setTimeout(() => reportFullscreenExit(sessionId, eventId, attempt + 1), 900);
+      return;
+    }
+    console.warn("Gagal mengirim notifikasi keluar fullscreen:", error);
+  });
+}
+
+function noteStudentFullscreenState() {
+  const session = currentStudentLiveSession();
+  if (!session) {
+    studentFullscreenSessionId = null;
+    return;
+  }
+  document.body.classList.add("student-session-focus");
+  if (document.fullscreenElement) studentFullscreenSessionId = session.id;
+  const control = document.querySelector("[data-student-fullscreen-button]");
+  if (control) control.hidden = Boolean(document.fullscreenElement);
+}
+
+document.addEventListener("fullscreenchange", () => {
+  const session = currentStudentLiveSession();
+  if (!session) return;
+  const control = document.querySelector("[data-student-fullscreen-button]");
+  if (document.fullscreenElement) {
+    studentFullscreenSessionId = session.id;
+    if (control) control.hidden = true;
+    return;
+  }
+  if (control) control.hidden = false;
+  if (studentFullscreenSessionId !== session.id) return;
+  studentFullscreenSessionId = null;
+  reportFullscreenExit(session.id, focusEventId());
+});
 
 function showLiveSyncStatus(message, error = false) {
   liveSyncError = error ? message : "";
@@ -84,8 +159,9 @@ function showLiveSyncStatus(message, error = false) {
   badge.classList.toggle("badge-success", !error);
 }
 
-function queueLivePublish(session) {
+function queueLivePublish(session, force = false) {
   pendingLiveSession = session ? structuredClone(session) : null;
+  pendingLiveHeartbeat = force;
   clearTimeout(livePublishTimer);
   livePublishTimer = setTimeout(async () => {
     if (publishingLiveSession || !pendingLiveSession) return;
@@ -93,14 +169,16 @@ function queueLivePublish(session) {
     try {
       while (pendingLiveSession) {
         const next = pendingLiveSession;
+        const forceHeartbeat = pendingLiveHeartbeat;
         pendingLiveSession = null;
+        pendingLiveHeartbeat = false;
         if (next.operation === "clear") {
           await clearActiveSession(next.studentId, next.sessionId);
           lastPublishedSession = "";
           continue;
         }
         const serialized = JSON.stringify(next);
-        if (serialized === lastPublishedSession) continue;
+        if (serialized === lastPublishedSession && !forceHeartbeat) continue;
         await publishActiveSession(next);
         lastPublishedSession = serialized;
         showLiveSyncStatus("Sesi tersinkron");
@@ -151,6 +229,7 @@ function syncSessionAcrossDevices(state) {
   const user = state.users.find((entry) => entry.id === state.currentUserId);
   if (!user || !state.authToken) {
     clearInterval(livePollTimer); livePollTimer = null;
+    clearInterval(teacherFocusPollTimer); teacherFocusPollTimer = null;
     clearInterval(liveHeartbeatTimer); liveHeartbeatTimer = null;
     clearTimeout(livePublishTimer); livePublishTimer = null;
     teacherSessionId = null; lastPublishedSession = ""; pendingLiveSession = null;
@@ -165,14 +244,25 @@ function syncSessionAcrossDevices(state) {
         showLiveSyncStatus("Menghubungkan siswa…");
       }
       queueLivePublish(active);
+      if (!teacherFocusPollTimer) {
+        pollTeacherFullscreenEvents(active);
+        teacherFocusPollTimer = setInterval(() => {
+          const latest = getState();
+          if (latest.currentUserId === user.id && latest.activeSession?.teacherId === user.id) {
+            pollTeacherFullscreenEvents(latest.activeSession);
+          }
+        }, 2500);
+      }
       if (!liveHeartbeatTimer) liveHeartbeatTimer = setInterval(() => {
         const latest = getState();
-        if (latest.currentUserId === user.id && latest.activeSession?.teacherId === user.id) queueLivePublish(latest.activeSession);
+        if (latest.currentUserId === user.id && latest.activeSession?.teacherId === user.id) queueLivePublish(latest.activeSession, true);
       }, 20000);
     } else if (teacherSessionId) {
       const previousId = teacherSessionId;
       const previousStudentId = teacherStudentId;
-      teacherSessionId = null; lastPublishedSession = ""; pendingLiveSession = null;
+    teacherSessionId = null; lastPublishedSession = ""; pendingLiveSession = null; pendingLiveHeartbeat = false;
+      clearInterval(teacherFocusPollTimer); teacherFocusPollTimer = null;
+      seenFocusSessionId = null; seenFocusEventIds.clear();
       clearTimeout(livePublishTimer); livePublishTimer = null;
       if (previousStudentId) queueLiveClear(previousStudentId, previousId);
       teacherStudentId = null;
@@ -181,6 +271,7 @@ function syncSessionAcrossDevices(state) {
     return;
   }
   clearInterval(liveHeartbeatTimer); liveHeartbeatTimer = null;
+  clearInterval(teacherFocusPollTimer); teacherFocusPollTimer = null;
   if (user.role === "siswa" && !livePollTimer) {
     pollStudentLiveSession();
     livePollTimer = setInterval(pollStudentLiveSession, 2500);
@@ -198,12 +289,16 @@ function renderApp(_, remote = false) {
   if (!user) {
     stopLocalTimer();
     leaveReader();
+    document.body.classList.remove("student-session-focus");
     lastScreen = "";
     renderLogin(root);
     return;
   }
 
-  const navItems = NAV_BY_ROLE[user.role] || [];
+  const studentSessionLocked = user.role === "siswa" && s.activeSession?.studentId === user.id;
+  const navItems = studentSessionLocked
+    ? (NAV_BY_ROLE[user.role] || []).filter((item) => item.key === "live")
+    : NAV_BY_ROLE[user.role] || [];
   const activeNav = navItems.find((n) => n.key === s.activeRoute) || navItems[0];
   const currentRoute = activeNav ? activeNav.key : "dashboard";
 
@@ -230,6 +325,9 @@ function renderApp(_, remote = false) {
   const hasTeacherSession = user.role === "guru" && Boolean(s.activeSession);
   const hasStudentLiveSession =
     user.role === "siswa" && Boolean(s.activeSession && s.activeSession.studentId === user.id);
+  document.body.classList.toggle("student-session-focus", hasStudentLiveSession);
+  if (hasStudentLiveSession) noteStudentFullscreenState();
+  else studentFullscreenSessionId = null;
 
   root.innerHTML = `
     <div class="app-shell">
@@ -294,7 +392,7 @@ function renderApp(_, remote = false) {
       <div class="main-wrap">
         <header class="topbar">
           <div class="topbar-left">
-            <button type="button" class="btn btn-ghost btn-icon mobile-menu-btn" id="btn-mobile-menu" aria-label="Menu" aria-controls="app-sidebar" aria-expanded="${mobileSidebarOpen}">
+            <button type="button" class="btn btn-ghost btn-icon mobile-menu-btn" id="btn-mobile-menu" aria-label="Menu" aria-controls="app-sidebar" aria-expanded="${mobileSidebarOpen}" ${studentSessionLocked ? "hidden" : ""}>
               ${icon("menu")}
             </button>
             <h1 class="page-title">${esc(activeNav?.label || "Dashboard")}</h1>

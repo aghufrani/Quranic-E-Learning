@@ -76,6 +76,15 @@ audio {min-width:0}
 .reader-full .book-stage-outer {max-height:none;height:100%;overscroll-behavior:contain}
 .reader-full .pin-detail {max-height:35dvh;overflow:auto}
 body:has(.reader-full,.modal-backdrop) {overflow:hidden}
+
+/* Live student sessions stay on the teacher's screen, including when native fullscreen is unavailable. */
+body.student-session-focus {overflow:hidden}
+body.student-session-focus #app {height:100dvh; min-height:100dvh; overflow:auto; background:var(--surface-subtle)}
+body.student-session-focus :is(.sidebar,.nav-shade,.phone-nav,.topbar) {display:none !important}
+body.student-session-focus .reader-bar #reader-full {display:none !important}
+body.student-session-focus .main-wrap {margin-left:0; min-height:100dvh}
+body.student-session-focus .main-content {min-height:100dvh; padding:14px max(14px,env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+body.student-session-focus [data-student-fullscreen-button][hidden] {display:none !important}
 @media(max-width:1100px) {
   .reader-layout {grid-template-columns:minmax(0,1fr)}
 }
@@ -247,15 +256,14 @@ body:has(.reader-full) .toast-container {bottom:auto;top:calc(54px + env(safe-ar
   .lesson-controls details:not([open]) {flex:1;min-width:122px}
   .lesson-controls summary {min-height:42px;justify-content:center;padding:7px 2px}
   .lesson-controls .btn {flex:1}
-  .lesson-controls .card-body > .row:last-child {display:none}
-  .stepper:has([data-step="4"].active) {grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin-bottom:8px}
-  .stepper:has([data-step="4"].active) .step-pill {align-items:center;justify-content:center;min-height:40px;padding:4px}
-  .stepper:has([data-step="4"].active) .step-label {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .stepper:has([data-step="4"].active),.stepper:has([data-step="5"].active),.stepper:has([data-step="6"].active) {grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-bottom:8px}
+  .stepper:has([data-step="4"].active) .step-pill,.stepper:has([data-step="5"].active) .step-pill,.stepper:has([data-step="6"].active) .step-pill {align-items:center;justify-content:center;min-height:40px;padding:4px}
+  .stepper:has([data-step="4"].active) .step-label,.stepper:has([data-step="5"].active) .step-label,.stepper:has([data-step="6"].active) .step-label {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
   .reader-options summary {padding:10px 12px;font-size:13px}
   .reader-options {margin-bottom:5px}
   .reader-view .reader-dock {bottom:6px}
-  .session-banner:has(+.stepper [data-step="4"].active) #btn-jump-stop {display:none}
-  .session-banner:has(+.stepper [data-step="4"].active) .card-body {padding-block:3px !important}
+  .session-banner:has(+.stepper [data-step="4"].active) #btn-jump-stop,.session-banner:has(+.stepper [data-step="5"].active) #btn-jump-stop,.session-banner:has(+.stepper [data-step="6"].active) #btn-jump-stop {display:none}
+  .session-banner:has(+.stepper [data-step="4"].active) .card-body,.session-banner:has(+.stepper [data-step="5"].active) .card-body,.session-banner:has(+.stepper [data-step="6"].active) .card-body {padding-block:3px !important}
   .session-banner .card-body > .row:first-child > div {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   .session-banner .card-body > .row:first-child > div > div:first-child {max-width:100%;overflow:hidden;text-overflow:ellipsis}
 }

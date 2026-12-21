@@ -1,4 +1,4 @@
-// Teacher Dashboard (All Assigned Students) & Guided 6-Step Session Workspace
+// Teacher Dashboard (All Assigned Students) & Guided 8-Step Session Workspace
 // Includes: External meeting channel note, real PDF.js reader, multi-error summary,
 // smart progression recommendation, contextual student appreciation, and Doa Khotmil Qur'an.
 import { icon } from "../icons.js";
@@ -25,10 +25,13 @@ import {
   GRADE_OPTIONS,
   isGradePassing,
   STEP_META,
+  selectedModulesFor,
+  encodeSessionMode,
   summarizePinErrors,
   uid,
   updateState,
   updateStateQuiet,
+  updateStateRemote,
 } from "../store.js";
 import { saveAnnotationToDrive, saveSessionToDrive, uploadAudioToDrive, uploadProofImageToDrive } from "../api.js";
 import {
@@ -52,7 +55,7 @@ import {
   isIqroBook,
   isUmmiBook,
 } from "../bookCalibration.js";
-import { mountInteractiveReader } from "../reader.js?v=live-sync-20261222";
+import { mountInteractiveReader } from "../reader.js?v=focus-controls-20261222";
 import {
   categoryMeta,
   esc,
@@ -82,10 +85,58 @@ export function stopLocalTimer() {
 
 import { renderOral, renderPerformance, syncTajwid } from "./tajwid.js";
 
+const MODULE_LABELS = { tahsin:"Tahsin", tahfidz:"Tahfidz", tajwid:"Materi Tajwid" };
+function selectedModules(session) {
+  return selectedModulesFor(session).filter((key) => MODULE_LABELS[key]);
+}
+function describeModules(session) {
+  return selectedModules(session).map((key) => MODULE_LABELS[key]).join(" + ") || "Belum dipilih";
+}
+function resolveSessionStep(step, session) {
+  const chosen = selectedModules(session);
+  if (step === 4 && !chosen.includes("tahsin")) return chosen.includes("tahfidz") ? 5 : chosen.includes("tajwid") ? 6 : 7;
+  if (step === 5 && !chosen.includes("tahfidz")) return chosen.includes("tajwid") ? 6 : 7;
+  if (step === 6 && !chosen.includes("tajwid")) return 7;
+  return Math.min(8, Math.max(1, step));
+}
+function firstSelectedTeachingStep(session) {
+  const chosen = selectedModules(session);
+  return chosen.includes("tahsin") ? 4 : chosen.includes("tahfidz") ? 5 : chosen.includes("tajwid") ? 6 : 3;
+}
+function nextModuleStep(session, current) {
+  const chosen = selectedModules(session);
+  if (current === 4 && chosen.includes("tahfidz")) return 5;
+  if (chosen.includes("tajwid")) return 6;
+  return 7;
+}
+function previousTeachingStep(session) {
+  const chosen = selectedModules(session);
+  return chosen.includes("tajwid") ? 6 : chosen.includes("tahfidz") ? 5 : chosen.includes("tahsin") ? 4 : 3;
+}
+function migrateLegacyActiveSession(active) {
+  if (!active || Array.isArray(active.selectedModules)) return false;
+  const chosen = selectedModulesFor(active);
+  const oldStep = Number(active.currentStep) || 1;
+  const mappedStep = oldStep === 6 ? 8
+    : oldStep === 5 ? (active.oralStage ? 6 : 7)
+      : oldStep === 4 ? (active.modeType === "tahfidz" || active.activeModule === "tahfidz" ? 5 : 4)
+        : oldStep;
+  updateStateRemote((st) => {
+    if (st.activeSession?.id !== active.id) return;
+    st.activeSession.selectedModules = chosen;
+    st.activeSession.modeType = encodeSessionMode(chosen);
+    st.activeSession.currentStep = resolveSessionStep(mappedStep, st.activeSession);
+    st.activeSession.oralStage = false;
+    st.activeSession.showAnnotationsOnStudent ??= true;
+  });
+  return true;
+}
+
 export function renderTeacherView(container, route) {
   stopLocalTimer();
   const me = getCurrentUser();
   if (!me) return;
+  if (migrateLegacyActiveSession(getState().activeSession?.teacherId === me.id ? getState().activeSession : null)) return;
 
   if (route === "performance") return renderPerformance(container, getStudentsForTeacher(me.id));
   if (route === "session") {
@@ -147,6 +198,7 @@ function startSessionForStudent(teacher, student) {
   const tahfidzLabel = buildSurahLabel(tahfidzSurah, tahfidzAyahStart, tahfidzAyahEnd);
 
   const nowIso = new Date().toISOString();
+  const previousSession = getStudentSessions(student.id)[0] || null;
   const checkInIso = st.studentCheckIns?.[student.id] || nowIso;
   const punctuality = calibratePunctuality(student.id, checkInIso);
 
@@ -166,6 +218,10 @@ function startSessionForStudent(teacher, student) {
       reflectionNote: "",
       openingPrayerDone: false,
       modeType: "both",
+      selectedModules: ["tahsin", "tahfidz"],
+      previousApersepsi: previousSession?.nextTarget || "",
+      currentApersepsi: "",
+      showAnnotationsOnStudent: true,
       activeModule: "tahsin",
       liveViewBookId: tahsinBook,
       liveViewPage: tahsinPage,
@@ -233,7 +289,7 @@ function renderTeacherDashboard(container, teacher) {
                  <div>
                    <div style="font-weight:800; font-size:14.5px;">Sedang membimbing ${esc(activeStudent.name)} (${esc(active.meetingChannel || "Zoom")})</div>
                    <div style="font-size:12.5px; color:var(--text-secondary);">
-                     Tahap ${active.currentStep}/6: ${esc(STEP_META[active.currentStep - 1]?.label || "")} • Hasil akan diterbitkan ke Siswa &amp; Wali saat Stop Sesi
+                     Tahap ${active.currentStep}/8: ${esc(STEP_META[active.currentStep - 1]?.label || "")} • Hasil akan diterbitkan ke Siswa &amp; Wali saat Stop Sesi
                    </div>
                  </div>
                </div>
@@ -430,8 +486,8 @@ function renderGuidedSessionWorkspace(container, teacher) {
   const setStep = (stepNum, oral = true) => {
     updateState((st) => {
       if (!st.activeSession) return;
-      st.activeSession.currentStep = stepNum;
-      st.activeSession.oralStage = stepNum === 5 && oral;
+      st.activeSession.currentStep = resolveSessionStep(stepNum, st.activeSession);
+      st.activeSession.oralStage = false;
     });
   };
 
@@ -445,7 +501,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
             <div style="font-weight:800; font-size:15px;">Sesi: ${esc(student?.name || "-")}</div>
             <div style="font-size:12px; color:var(--text-secondary);">
               ${esc(student?.className || "")} • Media: <strong>${esc(active.meetingChannel || "Zoom")}</strong> • Mode: <strong>${
-    active.modeType === "both" ? "Tahsin + Tahfidz" : active.modeType === "tahfidz" ? "Tahfidz Saja" : "Tahsin Saja"
+    describeModules(active)
   }</strong>
             </div>
           </div>
@@ -456,7 +512,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
             ${icon("clock")} <span id="session-clock-text">${formatDuration(elapsedSec)}</span>
           </span>
           ${
-            active.currentStep < 6
+            active.currentStep < 8
               ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-jump-stop">${icon("stop")} Ke Penutupan</button>`
               : ""
           }
@@ -465,13 +521,17 @@ function renderGuidedSessionWorkspace(container, teacher) {
       </div>
     </div>
 
-    <!-- 6-Step Standardized SOP Stepper -->
+    <!-- SOP 8 tahap -->
     <div class="stepper">
       ${STEP_META.map((step) => {
         const isDone = active.currentStep > step.num;
         const isActive = active.currentStep === step.num;
+        const isOptionalModule = [4, 5, 6].includes(step.num);
+        const isModuleSelected = step.num === 4 ? selectedModules(active).includes("tahsin")
+          : step.num === 5 ? selectedModules(active).includes("tahfidz")
+            : step.num === 6 ? selectedModules(active).includes("tajwid") : true;
         return `
-          <button type="button" class="step-pill ${isActive ? "active" : ""} ${isDone ? "done" : ""}" aria-label="Tahap ${step.num} · ${esc(step.label)}" data-step="${step.num}">
+          <button type="button" class="step-pill ${isActive ? "active" : ""} ${isDone ? "done" : ""}" aria-label="Tahap ${step.num} · ${esc(step.label)}" data-step="${step.num}" ${isOptionalModule && !isModuleSelected ? "disabled title=\"Mode ini tidak dipilih\"" : ""}>
             <span class="step-num">${isDone ? "✓" : step.num}</span>
             <span class="step-label">${esc(step.label)}</span>
           </button>`;
@@ -492,7 +552,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
     btn.addEventListener("click", () => setStep(Number(btn.dataset.step)));
   });
 
-  container.querySelector("#btn-jump-stop")?.addEventListener("click", () => setStep(6));
+  container.querySelector("#btn-jump-stop")?.addEventListener("click", () => setStep(8));
 
   container.querySelector("#btn-cancel-session")?.addEventListener("click", () => {
     if (!confirm("Batalkan sesi ini? Draf evaluasi dan penilaian lisan tidak akan diterbitkan.")) return;
@@ -507,9 +567,13 @@ function renderGuidedSessionWorkspace(container, teacher) {
   if (active.currentStep === 1) renderStep1Opening(body, active, setStep);
   else if (active.currentStep === 2) renderStep2OpeningPrayer(body, active, setStep);
   else if (active.currentStep === 3) renderStep3ModeSetup(body, active, setStep);
-  else if (active.currentStep === 4) renderStep4Learning(body, active, setStep);
-  else if (active.currentStep === 5 && active.oralStage) renderOral(body, active, setStep);
-  else if (active.currentStep === 5) renderStep5Evaluation(body, active, setStep);
+  else if (active.currentStep === 4 || active.currentStep === 5) renderStep4Learning(body, active, setStep);
+  else if (active.currentStep === 6) renderOral(body, active, (step) => {
+    const chosen = selectedModules(active);
+    if (step === 4) setStep(chosen.includes("tahfidz") ? 5 : chosen.includes("tahsin") ? 4 : 3);
+    else setStep(step === 5 ? 7 : step);
+  });
+  else if (active.currentStep === 7) renderStep5Evaluation(body, active, setStep);
   else renderStep6Closing(body, active, setStep);
 }
 
@@ -630,8 +694,8 @@ function renderStep1Opening(container, active, setStep) {
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Tahap 1: Pembukaan, Kehadiran Portal &amp; Ketepatan Waktu</h3>
-            <p class="card-subtitle">Terkalibrasi otomatis dengan jadwal rutin/fleksibel dari Dashboard Admin.</p>
+            <h3 class="card-title">Tahap 1: Salam &amp; Overview Pertemuan Sebelumnya</h3>
+            <p class="card-subtitle">Sapa siswa, cek kehadiran dan jadwal, lalu ulas progres pertemuan sebelumnya.</p>
           </div>
           <span class="badge ${punct.status === "terlambat" ? "badge-khafi" : "badge-success"}">${esc(punct.label)}</span>
         </div>
@@ -795,23 +859,24 @@ function renderStep2OpeningPrayer(container, active, setStep) {
 
 function renderStep3ModeSetup(container, active, setStep) {
   const s = getState();
+  const chosen = selectedModules(active);
   const prevTahsin = getPreviousModuleProgress(active.studentId, "tahsin");
   const prevTahfidz = getPreviousModuleProgress(active.studentId, "tahfidz");
   const modes = [
     {
       key: "tahsin",
-      title: "Tahsin Saja",
+      title: "Tahsin",
       desc: "Fokus perbaikan bacaan, makhraj, & tajwid langsung pada PDF Iqro / UMMI / Mushaf.",
     },
     {
       key: "tahfidz",
-      title: "Tahfidz Saja",
-      desc: "Fokus setoran hafalan baru (ziyadah) & muraja'ah langsung pada PDF Mushaf Al-Qur'an.",
+      title: "Tahfidz",
+      desc: "Fokus setoran hafalan baru (ziyadah) dan muraja'ah pada PDF Mushaf Al-Qur'an.",
     },
     {
-      key: "both",
-      title: "Tahsin + Tahfidz",
-      desc: "Jalankan keduanya dalam 1 sesi terpadu dengan perpindahan tab cepat.",
+      key: "tajwid",
+      title: "Materi Tajwid",
+      desc: "Bahas kaidah tajwid, contoh bacaan, dan praktik lisan bersama siswa.",
     },
   ];
 
@@ -833,19 +898,30 @@ function renderStep3ModeSetup(container, active, setStep) {
     <div class="card">
       <div class="card-header">
         <div>
-          <h3 class="card-title">Tahap 3: Arah Materi (Lanjut / Mengulang) &amp; Pilihan Buku / Surat</h3>
+          <h3 class="card-title">Tahap 3: Apersepsi &amp; Pilihan Materi</h3>
           <p class="card-subtitle">Seluruh buku (<strong>Iqro' 1–6</strong>, <strong>UMMI 1–6</strong>, &amp; <strong>Al-Qur'an</strong>) sudah dikalibrasi ke halaman cetak aslinya.</p>
         </div>
       </div>
       <div class="card-body">
+        <div class="grid-2" style="margin-bottom:18px;">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="step3-previous-apersepsi">Apersepsi pertemuan sebelumnya</label>
+            <textarea class="textarea" id="step3-previous-apersepsi" rows="3" placeholder="Ringkasan materi dan capaian pertemuan lalu">${esc(active.previousApersepsi || "")}</textarea>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" for="step3-current-apersepsi">Apersepsi pertemuan saat ini</label>
+            <textarea class="textarea" id="step3-current-apersepsi" rows="3" placeholder="Tujuan, pengantar, dan fokus belajar hari ini">${esc(active.currentApersepsi || "")}</textarea>
+          </div>
+        </div>
+        <p class="card-subtitle" style="margin-bottom:10px;">Pilih satu, dua, atau ketiga mode. Jika dipilih bersama, urutan pembelajaran tetap Tahsin, Tahfidz, lalu Tajwid.</p>
         <div class="mode-choice-grid" style="margin-bottom:20px;">
           ${modes
             .map(
               (m) => `
-              <button type="button" class="mode-card ${active.modeType === m.key ? "active" : ""}" data-choose-mode="${m.key}">
+              <button type="button" class="mode-card ${chosen.includes(m.key) ? "active" : ""}" data-choose-mode="${m.key}" aria-pressed="${chosen.includes(m.key)}">
                 <div class="row-between" style="margin-bottom:6px;">
                   <strong style="font-size:14.5px;">${esc(m.title)}</strong>
-                  ${active.modeType === m.key ? `<span class="badge badge-primary">Dipilih</span>` : ""}
+                  ${chosen.includes(m.key) ? `<span class="badge badge-primary">Dipilih</span>` : ""}
                 </div>
                 <div style="font-size:12.5px; color:var(--text-secondary); line-height:1.45;">${esc(m.desc)}</div>
               </button>`
@@ -855,7 +931,7 @@ function renderStep3ModeSetup(container, active, setStep) {
 
         <div class="grid-2" style="margin-bottom:20px;">
           ${
-            active.modeType === "tahsin" || active.modeType === "both"
+            chosen.includes("tahsin")
               ? `<div style="padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--surface-subtle);">
                    <div class="row-between" style="margin-bottom:10px;">
                      <span class="badge badge-success">Tahsin</span>
@@ -937,7 +1013,7 @@ function renderStep3ModeSetup(container, active, setStep) {
               : ""
           }
           ${
-            active.modeType === "tahfidz" || active.modeType === "both"
+            chosen.includes("tahfidz")
               ? `<div style="padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--surface-gold);">
                    <div class="row-between" style="margin-bottom:10px;">
                      <span class="badge badge-gold">Tahfidz (Mushaf Al-Qur'an)</span>
@@ -982,20 +1058,36 @@ function renderStep3ModeSetup(container, active, setStep) {
         <div class="row-between">
           <button type="button" class="btn btn-secondary" id="btn-step3-prev">${icon("chevronLeft")} Kembali</button>
           <button type="button" class="btn btn-primary" id="btn-step3-next">
-            Buka Buku PDF &amp; Mulai Menyimak ${icon("chevronRight")}
+            Lanjut ke Tahap Pembelajaran ${icon("chevronRight")}
           </button>
         </div>
       </div>
     </div>
   `;
 
+  ["previous", "current"].forEach((kind) => {
+    container.querySelector(`#step3-${kind}-apersepsi`)?.addEventListener("input", (event) => {
+      updateStateQuiet((st) => {
+        if (st.activeSession) st.activeSession[kind === "previous" ? "previousApersepsi" : "currentApersepsi"] = event.target.value;
+      });
+    });
+  });
+
   container.querySelectorAll("[data-choose-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const m = btn.dataset.chooseMode;
+      const current = selectedModules(getState().activeSession);
+      const enabled = !current.includes(m);
+      const next = ["tahsin", "tahfidz", "tajwid"].filter((key) => key === m ? enabled : current.includes(key));
+      if (!next.length) {
+        showToast("Pilih minimal satu mode pembelajaran.");
+        return;
+      }
       updateState((st) => {
         if (!st.activeSession) return;
-        st.activeSession.modeType = m;
-        st.activeSession.activeModule = m === "tahfidz" ? "tahfidz" : "tahsin";
+        st.activeSession.selectedModules = next;
+        st.activeSession.modeType = encodeSessionMode(next);
+        st.activeSession.activeModule = next.includes("tahsin") ? "tahsin" : next.includes("tahfidz") ? "tahfidz" : "tajwid";
       });
     });
   });
@@ -1184,19 +1276,25 @@ function renderStep3ModeSetup(container, active, setStep) {
   container.querySelector("#btn-step3-next")?.addEventListener("click", () => {
     updateState((st) => {
       if (!st.activeSession) return;
-      const firstMod = st.activeSession.modeType === "tahfidz" ? "tahfidz" : "tahsin";
-      st.activeSession.activeModule = firstMod;
-      st.activeSession.liveViewMode = firstMod;
-      st.activeSession.liveViewBookId = st.activeSession.modules[firstMod].bookId;
-      st.activeSession.liveViewPage = st.activeSession.modules[firstMod].page;
+      const chosenNow = selectedModules(st.activeSession);
+      const firstMod = chosenNow.includes("tahsin") ? "tahsin" : chosenNow.includes("tahfidz") ? "tahfidz" : null;
+      if (firstMod) {
+        st.activeSession.activeModule = firstMod;
+        st.activeSession.liveViewMode = firstMod;
+        st.activeSession.liveViewBookId = st.activeSession.modules[firstMod].bookId;
+        st.activeSession.liveViewPage = st.activeSession.modules[firstMod].page;
+      }
     });
-    setStep(4);
+    setStep(firstSelectedTeachingStep(getState().activeSession));
   });
 }
 
 function renderStep4Learning(container, active, setStep) {
   const s = getState();
-  const activeMod = active.modeType === "both" ? active.activeModule || "tahsin" : active.modeType;
+  const activeMod = active.currentStep === 5 ? "tahfidz" : "tahsin";
+  const nextStep = nextModuleStep(active, active.currentStep);
+  const previousStep = activeMod === "tahfidz" && selectedModules(active).includes("tahsin") ? 4 : 3;
+  const nextLabel = nextStep === 5 ? "Lanjut ke Tahfidz" : nextStep === 6 ? "Lanjut ke Tajwid" : "Lanjut ke Evaluasi";
   const modCfg = active.modules[activeMod];
   const isQuran = modCfg.bookId === "book_quran";
   const isIqro = isIqroBook(modCfg.bookId);
@@ -1223,19 +1321,10 @@ function renderStep4Learning(container, active, setStep) {
     <div class="card lesson-controls">
       <div class="card-body row-between" style="padding:12px 16px;">
         <div class="row" style="gap:8px;">
-          ${
-            active.modeType === "both"
-              ? `<div class="tabs">
-                   <button type="button" class="tab-btn ${activeMod === "tahsin" ? "active" : ""}" data-switch-mod="tahsin">
-                     Tahsin
-                   </button>
-                   <button type="button" class="tab-btn ${activeMod === "tahfidz" ? "active" : ""}" data-switch-mod="tahfidz">
-                     Tahfidz
-                   </button>
-                 </div>`
-              : `<span class="badge ${activeMod === "tahfidz" ? "badge-gold" : "badge-success"}" style="font-size:12.5px; padding:5px 12px;">
-                   ${activeMod === "tahfidz" ? "🧠 Mode Tahfidz" : "📖 Mode Tahsin"}
-                 </span>`
+                    ${
+            `<span class="badge ${activeMod === "tahfidz" ? "badge-gold" : "badge-success"}" style="font-size:12.5px; padding:5px 12px;">
+              Tahap ${active.currentStep}: ${activeMod === "tahfidz" ? "Tahfidz" : "Tahsin"}
+            </span>`
           }
 
           <details class="lesson-start" ${matchMedia("(min-width: 861px)").matches ? "open" : ""}>
@@ -1284,9 +1373,9 @@ function renderStep4Learning(container, active, setStep) {
         </div>
 
         <div class="row">
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-step4-prev">${icon("chevronLeft")} Ubah Mode</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-step4-prev">${icon("chevronLeft")} ${previousStep === 3 ? "Kembali ke Apersepsi" : "Kembali ke Tahsin"}</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-step4-next">
-            Bahas Tajwid ${icon("chevronRight")}
+            ${nextLabel} ${icon("chevronRight")}
           </button>
         </div>
       </div>
@@ -1340,7 +1429,7 @@ function renderStep4Learning(container, active, setStep) {
           }
 
           <button type="button" class="btn btn-primary" id="btn-step4-lock-next">
-            ${icon("check")} Kunci Batas Akhir &amp; Bahas Tajwid ${icon("chevronRight")}
+            ${icon("check")} Kunci Batas Akhir &amp; ${nextLabel} ${icon("chevronRight")}
           </button>
         </div>
       </div>
@@ -1364,19 +1453,6 @@ function renderStep4Learning(container, active, setStep) {
         if (st.activeSession) st.activeSession.fullRecitationAudioUrl = url;
       });
     },
-  });
-
-  container.querySelectorAll("[data-switch-mod]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.switchMod;
-      updateState((st) => {
-        if (!st.activeSession) return;
-        st.activeSession.activeModule = target;
-        st.activeSession.liveViewMode = target;
-        st.activeSession.liveViewBookId = st.activeSession.modules[target].bookId;
-        st.activeSession.liveViewPage = st.activeSession.modules[target].page;
-      });
-    });
   });
 
   const updatePreviewBadge = (text) => {
@@ -1679,11 +1755,11 @@ function renderStep4Learning(container, active, setStep) {
     }
   });
 
-  container.querySelector("#btn-step4-prev")?.addEventListener("click", () => setStep(3));
-  container.querySelector("#btn-step4-next")?.addEventListener("click", () => setStep(5));
+  container.querySelector("#btn-step4-prev")?.addEventListener("click", () => setStep(previousStep));
+  container.querySelector("#btn-step4-next")?.addEventListener("click", () => setStep(nextStep));
   container.querySelector("#btn-step4-lock-next")?.addEventListener("click", () => {
     showToast(`Batas akhir simakan dikunci: ${getState().activeSession?.modules?.[activeMod]?.rangeLabel || ""}`);
-    setStep(5);
+    setStep(nextStep);
   });
 }
 
@@ -1757,14 +1833,14 @@ function renderStep5Evaluation(container, active, setStep) {
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Tahap 5: Evaluasi, Keputusan Lanjut &amp; Apresiasi Siswa</h3>
+            <h3 class="card-title">Tahap 7: Evaluasi, Keputusan Lanjut &amp; Apresiasi Siswa</h3>
             <p class="card-subtitle">Tentukan predikat, sesuaikan apresiasi otomatis yang relevan dengan pertemuan sebelumnya, dan tambahkan pesan suara opsional.</p>
           </div>
         </div>
         <div class="card-body">
           <div class="grid-2" style="margin-bottom:16px;">
             ${
-              active.modeType === "tahsin" || active.modeType === "both"
+              selectedModules(active).includes("tahsin")
                 ? (() => {
                     const tm = active.modules.tahsin;
                     const tNextText = lessonTarget(tm,true).text;
@@ -1794,7 +1870,7 @@ function renderStep5Evaluation(container, active, setStep) {
                 : ""
             }
             ${
-              active.modeType === "tahfidz" || active.modeType === "both"
+              selectedModules(active).includes("tahfidz")
                 ? (() => {
                     const hm = active.modules.tahfidz;
                     const hNextText = lessonTarget(hm,true).text;
@@ -1901,9 +1977,9 @@ function renderStep5Evaluation(container, active, setStep) {
           <div id="eval-voice-slot" style="margin-bottom:20px;"></div>
 
           <div class="row-between">
-            <button type="button" class="btn btn-secondary" id="btn-step5-prev">${icon("chevronLeft")} Kembali ke Tajwid</button>
+            <button type="button" class="btn btn-secondary" id="btn-step5-prev">${icon("chevronLeft")} Kembali ke Materi</button>
             <button type="button" class="btn btn-primary" id="btn-step5-next">
-              Lanjut ke Doa Khotmil &amp; Penutup ${icon("chevronRight")}
+              Lanjut ke Penutupan ${icon("chevronRight")}
             </button>
           </div>
         </div>
@@ -2047,11 +2123,11 @@ function renderStep5Evaluation(container, active, setStep) {
 
   container.querySelector("#btn-step5-prev")?.addEventListener("click", () => {
     saveFields(true);
-    setStep(5);
+    setStep(previousTeachingStep(active));
   });
   container.querySelector("#btn-step5-next")?.addEventListener("click", () => {
     saveFields(true);
-    setStep(6);
+    setStep(8);
   });
 }
 
@@ -2065,7 +2141,7 @@ function renderStep6Closing(container, active, setStep) {
     <div class="card">
       <div class="card-header">
         <div>
-          <h3 class="card-title">Tahap 6: Doa Khotmil Qur'an, Bukti Sesi &amp; Stop Sesi</h3>
+          <h3 class="card-title">Tahap 8: Penutupan, Bukti Sesi &amp; Stop Sesi</h3>
           <p class="card-subtitle">Tutup pembelajaran dengan Doa Khotmil Qur'an &amp; Kafaratul Majelis, lampirkan bukti screenshot video call, lalu terbitkan laporan.</p>
         </div>
       </div>
@@ -2091,7 +2167,7 @@ function renderStep6Closing(container, active, setStep) {
           <div class="row" style="gap:8px;">
             <span class="badge badge-success">✓ Pembukaan &amp; Refleksi</span>
             <span class="badge badge-success">✓ Doa Pembuka</span>
-            <span class="badge badge-success">✓ PDF (${active.modeType === "both" ? "Tahsin + Tahfidz" : active.modeType})</span>
+            <span class="badge badge-success">✓ Materi (${esc(describeModules(active))})</span>
             <span class="badge badge-success">✓ Evaluasi &amp; Apresiasi</span>
             <span class="badge badge-success">✓ Doa Khotmil</span>
           </div>
@@ -2119,7 +2195,7 @@ function renderStep6Closing(container, active, setStep) {
     },
   });
 
-  container.querySelector("#btn-step6-prev")?.addEventListener("click", () => setStep(5, false));
+  container.querySelector("#btn-step6-prev")?.addEventListener("click", () => setStep(7));
   container.querySelector("#btn-stop-session")?.addEventListener("click", () => {
     const s = getState();
     const cur = s.activeSession;
@@ -2151,8 +2227,8 @@ function renderStep6Closing(container, active, setStep) {
         previousPins: prevPins,
       });
 
-    const hasTahsin = cur.modeType === "tahsin" || cur.modeType === "both";
-    const hasTahfidz = cur.modeType === "tahfidz" || cur.modeType === "both";
+    const hasTahsin = selectedModules(cur).includes("tahsin");
+    const hasTahfidz = selectedModules(cur).includes("tahfidz");
 
     const tahsinPassed =
       hasTahsin && Boolean(cur.modules.tahsin.passed) && isGradePassing(cur.modules.tahsin.grade);

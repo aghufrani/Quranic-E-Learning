@@ -570,10 +570,46 @@ function doPost(e) {
     if (action === "saveActiveSession") {
       var liveSession = body.session;
       if (actor.role !== "guru" || !liveSession || String(actor.id) !== String(liveSession.teacherId) || !canAccessStudent_(actor, liveSession.studentId)) throw new Error("FORBIDDEN");
-      var livePayload = JSON.stringify({ session:liveSession, updatedAt:new Date().toISOString() });
-      if (Utilities.newBlob(livePayload).getBytes().length > 8500) throw new Error("Ukuran sesi langsung melebihi batas sinkronisasi.");
-      PropertiesService.getScriptProperties().setProperty("active-session:" + liveSession.studentId, livePayload);
-      return jsonOut_({ ok: true, updatedAt:JSON.parse(livePayload).updatedAt });
+      var saveLiveLock = LockService.getScriptLock();
+      saveLiveLock.waitLock(5000);
+      try {
+        var saveLiveProperties = PropertiesService.getScriptProperties();
+        var oldLiveJson = saveLiveProperties.getProperty("active-session:" + liveSession.studentId);
+        var oldLiveRecord = oldLiveJson ? JSON.parse(oldLiveJson) : null;
+        var retainedEvents = oldLiveRecord && oldLiveRecord.session && String(oldLiveRecord.session.id) === String(liveSession.id)
+          ? oldLiveRecord.focusEvents || [] : [];
+        var liveRecord = { session:liveSession, focusEvents:retainedEvents, updatedAt:new Date().toISOString() };
+        var livePayload = JSON.stringify(liveRecord);
+        if (Utilities.newBlob(livePayload).getBytes().length > 8500) throw new Error("Ukuran sesi langsung melebihi batas sinkronisasi.");
+        saveLiveProperties.setProperty("active-session:" + liveSession.studentId, livePayload);
+        return jsonOut_({ ok: true, updatedAt:liveRecord.updatedAt });
+      } finally {
+        saveLiveLock.releaseLock();
+      }
+    }
+
+    if (action === "reportFullscreenExit") {
+      if (actor.role !== "siswa" || !body.sessionId || !body.eventId) throw new Error("FORBIDDEN");
+      var focusLock = LockService.getScriptLock();
+      focusLock.waitLock(5000);
+      try {
+        var focusProperties = PropertiesService.getScriptProperties();
+        var focusKey = "active-session:" + actor.id;
+        var focusJson = focusProperties.getProperty(focusKey);
+        if (!focusJson) throw new Error("Sesi belajar sudah berakhir.");
+        var focusRecord = JSON.parse(focusJson);
+        if (!focusRecord.session || String(focusRecord.session.id) !== String(body.sessionId) || String(focusRecord.session.studentId) !== String(actor.id)) throw new Error("Sesi belajar tidak cocok.");
+        var focusEvents = focusRecord.focusEvents || [];
+        if (!focusEvents.some(function (event) { return String(event.id) === String(body.eventId); })) {
+          focusEvents.push({ id:String(body.eventId), type:"fullscreen-exit", at:new Date().toISOString() });
+        }
+        focusRecord.focusEvents = focusEvents.slice(-30);
+        focusRecord.updatedAt = new Date().toISOString();
+        focusProperties.setProperty(focusKey, JSON.stringify(focusRecord));
+        return jsonOut_({ ok:true, eventId:String(body.eventId) });
+      } finally {
+        focusLock.releaseLock();
+      }
     }
 
     if (action === "clearActiveSession") {

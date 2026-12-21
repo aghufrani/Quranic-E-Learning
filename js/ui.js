@@ -41,6 +41,11 @@ export function gradeBadge(grade) {
 }
 
 export function modeBadge(modeType) {
+  const modules = String(modeType || "tahsin").split("+");
+  if (modules.includes("tajwid")) {
+    const labels = modules.map((key) => ({tahsin:"Tahsin",tahfidz:"Tahfidz",tajwid:"Tajwid"}[key])).filter(Boolean);
+    return `<span class="badge badge-primary">${labels.join(" + ")}</span>`;
+  }
   if (modeType === "both") {
     return `<span class="badge badge-primary">Tahsin + Tahfidz</span>`;
   }

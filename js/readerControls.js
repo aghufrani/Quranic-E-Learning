@@ -29,7 +29,7 @@ export function readerHeader(local, follow) {
   </div>`;
 }
 
-export function readerDock(local, editable, canMask, strokes, pins, regions) {
+export function readerDock(local, editable, canMask, strokes, pins, regions, sharedAnnotationsVisible = true, canControlStudentAnnotations = false) {
   const tool = (key, symbol, label) =>
     `<button type="button" data-tool="${key}" aria-pressed="${local.tool===key}">${glyph(symbol)}<span>${label}</span></button>`;
   const mask = ["word","ayah","blur"].includes(local.tool);
@@ -60,6 +60,7 @@ export function readerDock(local, editable, canMask, strokes, pins, regions) {
       ${editable ? tool("pin","pin","Pin")+tool("pen","pen","Pena")+tool("dot","dot","Titik")+tool("highlighter","highlighter","Stabilo") : ""}
       ${canMask ? `<button data-open="mask" aria-pressed="${mask}" aria-expanded="${local.panel==="mask"}">${icon("eyeOff")}<span>Tirai</span></button>` : ""}
       ${editable ? `<button data-open="more" aria-label="Alat lainnya" aria-expanded="${local.panel==="more"}">${glyph("more")}<span>Lainnya</span></button>` : ""}
+      ${canControlStudentAnnotations ? `<button type="button" id="reader-toggle-student-annotations" aria-pressed="${sharedAnnotationsVisible}" title="Tampilkan atau sembunyikan anotasi di layar siswa">${icon(sharedAnnotationsVisible ? "eye" : "eyeOff")}<span>Anotasi siswa: ${sharedAnnotationsVisible ? "Tampil" : "Sembunyi"}</span></button>` : ""}
       <button type="button" id="reader-hide-tools" title="Ringkas alat" aria-label="Ringkas alat">${icon("x")}</button>
     </div>
     <button id="reader-show-tools" aria-label="Tampilkan alat">${icon("sliders")} ${esc({pen:"Pena",pin:"Pin",dot:"Titik",highlighter:"Stabilo",eraser:"Hapus",word:"Kata",ayah:"Ayat",blur:"Kotak"}[local.tool] || "Alat")}</button>
