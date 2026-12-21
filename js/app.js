@@ -2,14 +2,13 @@
 import { leaveReader } from "./reader.js";
 import { icon } from "./icons.js";
 import { getCurrentUser, getState, subscribe, updateState, updateStateRemote } from "./store.js";
-import { clearActiveSession, fetchActiveSession, isGasConnected, logoutFromGas, publishActiveSession, restoreGasSession } from "./api.js";
+import { clearActiveSession, fetchActiveSession, logoutFromGas, publishActiveSession, restoreGasSession } from "./api.js";
 import { esc, initials } from "./ui.js";
 import { renderLogin } from "./views/login.js";
 import { renderAdminView } from "./views/admin.js";
 import { renderTeacherView, stopLocalTimer } from "./views/teacher.js";
 import { renderStudentView } from "./views/student.js";
 import { renderParentView } from "./views/parent.js";
-import { openSettingsModal } from "./views/settingsModal.js";
 
 const NAV_BY_ROLE = {
   admin: [
@@ -73,6 +72,17 @@ let lastPublishedSession = "";
 let teacherSessionId = null;
 let teacherStudentId = null;
 let livePollInFlight = false;
+let liveSyncError = "";
+
+function showLiveSyncStatus(message, error = false) {
+  liveSyncError = error ? message : "";
+  const badge = document.querySelector("#live-sync-state");
+  if (!badge) return;
+  badge.textContent = message;
+  badge.title = error ? message : "Sesi guru dan siswa tersinkron melalui Apps Script.";
+  badge.classList.toggle("badge-khafi", error);
+  badge.classList.toggle("badge-success", !error);
+}
 
 function queueLivePublish(session) {
   pendingLiveSession = session ? structuredClone(session) : null;
@@ -93,9 +103,11 @@ function queueLivePublish(session) {
         if (serialized === lastPublishedSession) continue;
         await publishActiveSession(next);
         lastPublishedSession = serialized;
+        showLiveSyncStatus("Sesi tersinkron");
       }
     } catch (error) {
-      console.warn("Sinkronisasi sesi guru gagal:", error);
+      showLiveSyncStatus(`Sinkronisasi gagal: ${error.message}`, true);
+      console.error("Sinkronisasi sesi guru gagal:", error);
     } finally {
       publishingLiveSession = false;
     }
@@ -122,6 +134,7 @@ function pollStudentLiveSession() {
   fetchActiveSession()
     .then((remote) => {
       const current = getState().activeSession;
+      showLiveSyncStatus(remote ? "Mengikuti sesi guru" : "Menunggu sesi guru");
       if ((remote?.id || null) === (current?.id || null) && (remote?.remoteUpdatedAt || "") === (current?.remoteUpdatedAt || "")) return;
       updateStateRemote((state) => {
         const wasActive = Boolean(state.activeSession?.studentId === state.currentUserId);
@@ -130,7 +143,7 @@ function pollStudentLiveSession() {
         else if (wasActive && state.activeRoute === "live") state.activeRoute = "dashboard";
       });
     })
-    .catch((error) => console.warn("Sinkronisasi sesi siswa gagal:", error))
+    .catch((error) => showLiveSyncStatus(`Koneksi sesi gagal: ${error.message}`, true))
     .finally(() => { livePollInFlight = false; });
 }
 
@@ -147,7 +160,10 @@ function syncSessionAcrossDevices(state) {
     clearInterval(livePollTimer); livePollTimer = null;
     const active = state.activeSession?.teacherId === user.id ? state.activeSession : null;
     if (active) {
-      if (teacherSessionId !== active.id) { teacherSessionId = active.id; teacherStudentId = active.studentId; lastPublishedSession = ""; }
+      if (teacherSessionId !== active.id) {
+        teacherSessionId = active.id; teacherStudentId = active.studentId; lastPublishedSession = ""; liveSyncError = "";
+        showLiveSyncStatus("Menghubungkan siswa…");
+      }
       queueLivePublish(active);
       if (!liveHeartbeatTimer) liveHeartbeatTimer = setInterval(() => {
         const latest = getState();
@@ -211,7 +227,6 @@ function renderApp(_, remote = false) {
   lastScreen = screen;
   if (user.role !== "guru") stopLocalTimer();
   leaveReader();
-  const connected = isGasConnected();
   const hasTeacherSession = user.role === "guru" && Boolean(s.activeSession);
   const hasStudentLiveSession =
     user.role === "siswa" && Boolean(s.activeSession && s.activeSession.studentId === user.id);
@@ -286,6 +301,7 @@ function renderApp(_, remote = false) {
           </div>
 
           <div class="row" style="gap:8px;">
+            ${user.role === "guru" && hasTeacherSession || user.role === "siswa" && currentRoute === "live" ? `<span class="badge badge-neutral" id="live-sync-state">${liveSyncError ? esc(liveSyncError) : "Menghubungkan sesi…"}</span>` : ""}
             ${
               hasTeacherSession
                 ? `<span class="badge badge-success">● Sesi Guru Berjalan</span>`
@@ -293,10 +309,6 @@ function renderApp(_, remote = false) {
                   ? `<span class="badge badge-live"><span class="live-dot"></span> Sesi Dimulai — Ikuti Layar Guru</span>`
                   : ""
             }
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-open-settings" title="Hubungkan Google Drive / Apps Script">
-              ${icon("cloud")}
-              <span>${connected ? "Backend Terhubung" : "Koneksi Backend"}</span>
-            </button>
           </div>
         </header>
 
@@ -325,10 +337,6 @@ function renderApp(_, remote = false) {
 
   root.querySelector("#btn-mobile-menu")?.addEventListener("click", () => {
     setMenu(!mobileSidebarOpen);
-  });
-
-  root.querySelector("#btn-open-settings")?.addEventListener("click", () => {
-    openSettingsModal();
   });
 
   const outlet = root.querySelector("#view-outlet");

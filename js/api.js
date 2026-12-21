@@ -25,7 +25,9 @@ async function gasRequest(action, payload = null) {
 
   const res = await fetch(url, options);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const data = await res.json();
+  if (data && data.ok === false) throw new Error(data.error || `Aksi GAS ${action} gagal.`);
+  return data;
 }
 
 async function authenticatedGet(action, token) {
