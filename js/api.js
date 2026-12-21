@@ -245,6 +245,10 @@ export async function saveUserToDrive(user, password) {
   return gasRequest("saveUser", { user, password });
 }
 
+export async function deleteUserFromDrive(userId) {
+  return gasRequest("deleteUser", { userId });
+}
+
 export async function saveTajwidProgressToDrive(studentId, progressObj) {
   if (!isGasConnected()) return { ok: true, local: true };
   try {

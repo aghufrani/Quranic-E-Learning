@@ -385,171 +385,118 @@ function renderAdminOverview(container) {
 }
 
 function renderAdminUsers(container) {
-  const s = getState();
-  const teachers = s.users.filter((u) => u.role === "guru");
-  const parents = s.users.filter((u) => u.role === "wali");
+  const users = getState().users;
+  const roleLabels = { admin:"Admin", guru:"Guru", siswa:"Siswa", wali:"Wali" };
+  const openEditor = (existing = null, resetOnly = false) => {
+    const creating = !existing;
+    const makeId = existing?.id || uid("u_" + (existing?.role || "siswa"));
+    const teachers = users.filter((u) => u.role === "guru");
+    const parents = users.filter((u) => u.role === "wali");
+    openModal({
+      title: resetOnly ? `Atur ulang kata sandi · ${esc(existing.name)}` : (creating ? "Tambah akun" : "Edit akun"),
+      bodyHtml: `
+        ${resetOnly ? "" : `
+          <div class="form-row">
+            <div class="form-group"><label class="form-label" for="account-name">Nama</label><input id="account-name" class="input" value="${esc(existing?.name || "")}" required /></div>
+            <div class="form-group"><label class="form-label" for="account-email">Email</label><input id="account-email" class="input" type="email" value="${esc(existing?.email || "")}" required /></div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="account-role">Peran</label>
+            <select id="account-role" class="select">
+              ${Object.entries(roleLabels).map(([value,label]) => `<option value="${value}" ${existing?.role === value ? "selected" : ""}>${label}</option>`).join("")}
+            </select>
+          </div>
+          <div id="account-title-wrap" class="form-group">
+            <label class="form-label" for="account-title">Kelas / Jabatan</label>
+            <input id="account-title" class="input" value="${esc(existing?.className || existing?.title || "")}" />
+          </div>
+          <div id="account-links" class="form-row" style="display:${existing?.role === "siswa" || creating ? "grid" : "none"};">
+            <div class="form-group"><label class="form-label" for="account-teacher">Guru</label><select id="account-teacher" class="select"><option value="">Pilih guru</option>${teachers.map((u) => `<option value="${esc(u.id)}" ${existing?.teacherId === u.id ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select></div>
+            <div class="form-group"><label class="form-label" for="account-parent">Wali</label><select id="account-parent" class="select"><option value="">Pilih wali</option>${parents.map((u) => `<option value="${esc(u.id)}" ${existing?.parentId === u.id ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select></div>
+          </div>
+        `}
+        <div class="form-group">
+          <label class="form-label" for="account-password">${creating || resetOnly ? "Kata sandi (minimal 12 karakter)" : "Kata sandi baru (kosongkan untuk mempertahankan)"}</label>
+          <input id="account-password" class="input" type="password" minlength="12" autocomplete="new-password" ${creating || resetOnly ? "required" : ""} />
+          <div style="font-size:12px;color:var(--text-muted);margin-top:5px;">Kata sandi hanya disimpan sebagai hash. Admin tidak dapat melihat kata sandi akun.</div>
+        </div>
+      `,
+      footerHtml: `<button type="button" class="btn btn-secondary" id="account-cancel">Batal</button><button type="button" class="btn btn-primary" id="account-save">${resetOnly ? "Simpan kata sandi" : "Simpan akun"}</button>`,
+      onMount: (root, close) => {
+        root.querySelector("#account-cancel")?.addEventListener("click", close);
+        const roleSelect = root.querySelector("#account-role");
+        roleSelect?.addEventListener("change", () => {
+          root.querySelector("#account-links").style.display = roleSelect.value === "siswa" ? "grid" : "none";
+          const titleLabel = root.querySelector("label[for=account-title]");
+          if (titleLabel) titleLabel.textContent = roleSelect.value === "siswa" ? "Kelas / Halaqah" : "Jabatan / Keterangan";
+        });
+        root.querySelector("#account-save")?.addEventListener("click", async (event) => {
+          const password = root.querySelector("#account-password").value;
+          if ((creating || resetOnly || password) && password.length < 12) { showToast("Kata sandi minimal 12 karakter."); return; }
+          const role = resetOnly ? existing.role : roleSelect.value;
+          const account = resetOnly ? existing : {
+            id: makeId,
+            name: root.querySelector("#account-name").value.trim(),
+            email: root.querySelector("#account-email").value.trim(),
+            role,
+            className: root.querySelector("#account-title").value.trim(),
+            teacherId: role === "siswa" ? root.querySelector("#account-teacher").value : "",
+            parentId: role === "siswa" ? root.querySelector("#account-parent").value : "",
+          };
+          if (!account.name || !account.email || (role === "siswa" && (!account.teacherId || !account.parentId))) {
+            showToast("Lengkapi data akun dan relasi siswa."); return;
+          }
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            const result = await saveUserToDrive(account, password);
+            if (!result.ok || !result.user) throw new Error(result.error || "Backend tidak mengonfirmasi perubahan.");
+            updateState((state) => {
+              const i = state.users.findIndex((u) => u.id === result.user.id);
+              if (i < 0) state.users.push(result.user); else state.users[i] = result.user;
+              if (state.authUserId === result.user.id) state.currentUserId = result.user.id;
+            });
+            close();
+            showToast(resetOnly ? "Kata sandi diperbarui." : "Akun tersimpan.");
+          } catch (error) {
+            button.disabled = false;
+            showToast(`Perubahan akun gagal: ${error.message}`);
+          }
+        });
+      },
+    });
+  };
 
   container.innerHTML = `
     <div class="card">
       <div class="card-header">
-        <div>
-          <h3 class="card-title">${icon("users")} Manajemen Pengguna &amp; Relasi</h3>
-          <p class="card-subtitle">Pemetaan peran Admin, Guru, Siswa, dan Wali (Orang Tua).</p>
-        </div>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-add-student">${icon("plus")} Tambah Siswa</button>
+        <div><h3 class="card-title">${icon("users")} Manajemen Akun</h3><p class="card-subtitle">Admin dapat mengelola peran, relasi, dan kata sandi seluruh akun.</p></div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-add-account">${icon("plus")} Tambah akun</button>
       </div>
-      <div class="table-wrap">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Nama</th>
-              <th>Peran</th>
-              <th>Email</th>
-              <th>Relasi / Keterangan</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${s.users
-              .map((u) => {
-                let rel = u.title || "-";
-                if (u.role === "siswa") {
-                  const g = getUserById(u.teacherId);
-                  const w = getUserById(u.parentId);
-                  rel = `Guru: ${g?.name || "-"} • Wali: ${w?.name || "-"}`;
-                } else if (u.role === "guru") {
-                  const count = s.users.filter((x) => x.role === "siswa" && x.teacherId === u.id).length;
-                  rel = `Mengampu ${count} siswa`;
-                }
-                const roleBadgeClass =
-                  u.role === "admin"
-                    ? "badge-neutral"
-                    : u.role === "guru"
-                      ? "badge-primary"
-                      : u.role === "wali"
-                        ? "badge-gold"
-                        : "badge-lazim";
-                return `
-                  <tr>
-                    <td style="font-weight:700;">${esc(u.name)}</td>
-                    <td><span class="badge ${roleBadgeClass}">${u.role.toUpperCase()}</span></td>
-                    <td style="color:var(--text-secondary);">${esc(u.email)}</td>
-                    <td style="font-size:12.5px;">${esc(rel)}</td>
-                  </tr>`;
-              })
-              .join("")}
-          </tbody>
-        </table>
-      </div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Nama</th><th>Peran</th><th>Email</th><th>Relasi / Keterangan</th><th>Aksi</th></tr></thead><tbody>
+        ${users.map((user) => {
+          let relation = user.title || "-";
+          if (user.role === "siswa") relation = `Guru: ${getUserById(user.teacherId)?.name || "-"} · Wali: ${getUserById(user.parentId)?.name || "-"}`;
+          else if (user.role === "guru") relation = `Mengampu ${users.filter((u) => u.role === "siswa" && u.teacherId === user.id).length} siswa`;
+          const badge = user.role === "admin" ? "badge-neutral" : user.role === "guru" ? "badge-primary" : user.role === "wali" ? "badge-gold" : "badge-lazim";
+          return `<tr><td style="font-weight:700;">${esc(user.name)}</td><td><span class="badge ${badge}">${esc(roleLabels[user.role] || user.role)}</span></td><td>${esc(user.email)}</td><td>${esc(relation)}</td><td><div class="row" style="gap:4px;"><button type="button" class="btn btn-secondary btn-sm" data-edit-account="${esc(user.id)}">Edit</button><button type="button" class="btn btn-secondary btn-sm" data-reset-account="${esc(user.id)}">Reset sandi</button><button type="button" class="btn btn-ghost btn-sm" data-delete-account="${esc(user.id)}" style="color:var(--jali);">Hapus</button></div></td></tr>`;
+        }).join("")}
+      </tbody></table></div>
     </div>
   `;
-
-  container.querySelector("#btn-add-student")?.addEventListener("click", () => {
-    openModal({
-      title: `${icon("plus")} Tambah Siswa Baru`,
-      bodyHtml: `
-        <div class="form-group">
-          <label class="form-label">Nama Lengkap Siswa</label>
-          <input type="text" class="input" id="new-st-name" placeholder="Contoh: Aisyah Nabila" />
-        </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label class="form-label">Email Akun</label>
-            <input type="email" class="input" id="new-st-email" placeholder="aisyah.s@quranic.id" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">Halaqah / Kelas</label>
-            <input type="text" class="input" id="new-st-class" value="Halaqah Abu Bakar" />
-          </div>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Kata Sandi Awal (minimal 12 karakter)</label>
-          <input type="password" class="input" id="new-st-password" minlength="12" autocomplete="new-password" />
-        </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label class="form-label">Guru Pengampu</label>
-            <select class="select" id="new-st-teacher">
-              ${teachers.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("")}
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Wali / Orang Tua</label>
-            <select class="select" id="new-st-parent">
-              ${parents.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}
-            </select>
-          </div>
-        </div>
-      `,
-      footerHtml: `
-        <button type="button" class="btn btn-secondary" id="st-cancel">Batal</button>
-        <button type="button" class="btn btn-primary" id="st-save">Simpan Siswa</button>
-      `,
-      onMount: (root, close) => {
-        root.querySelector("#st-cancel")?.addEventListener("click", close);
-        root.querySelector("#st-save")?.addEventListener("click", async () => {
-          const name = root.querySelector("#new-st-name").value.trim();
-          const email = root.querySelector("#new-st-email").value.trim();
-          const password = root.querySelector("#new-st-password").value;
-          const className = root.querySelector("#new-st-class").value.trim() || "Halaqah Baru";
-          const teacherId = root.querySelector("#new-st-teacher").value;
-          const parentId = root.querySelector("#new-st-parent").value;
-          if (!name || !email || password.length < 12 || !teacherId || !parentId) {
-            showToast("Lengkapi nama, email, kata sandi minimal 12 karakter, guru, dan wali.");
-            return;
-          }
-          const newId = uid("u_siswa");
-          try {
-            const result = await saveUserToDrive({ id:newId, role:"siswa", name, email, className, teacherId, parentId }, password);
-            if (!result.ok) throw new Error(result.error || "Gagal menyimpan akun.");
-          } catch (error) {
-            showToast(`Akun gagal ditambahkan: ${error.message}`);
-            return;
-          }
-          updateState((st) => {
-            st.users.push({
-              id: newId,
-              role: "siswa",
-              name,
-              email,
-              className,
-              teacherId,
-              parentId,
-              avatarColor: "blue",
-              progress: {
-                tahsin: {
-                  bookId: "book_ummi_1",
-                  page: 1,
-                  label: "UMMI Jilid 1 — Hal. 1",
-                  percent: 10,
-                  lastGrade: "Baru Mulai",
-                  nextTarget: "Pengenalan Makhraj Dasar",
-                },
-                tahfidz: {
-                  bookId: "book_quran",
-                  page: 1,
-                  surah: "Al-Fatihah",
-                  juz: "Juz 1",
-                  percent: 10,
-                  lastGrade: "Baru Mulai",
-                  nextTarget: "Hafalan Al-Fatihah & An-Nas",
-                },
-              },
-            });
-            const parent = st.users.find((u) => u.id === parentId);
-            if (parent) {
-              parent.childrenIds = Array.isArray(parent.childrenIds)
-                ? [...parent.childrenIds, newId]
-                : [newId];
-            }
-          });
-          close();
-          showToast(`Siswa "${name}" berhasil ditambahkan.`);
-        });
-      },
-    });
-  });
+  container.querySelector("#btn-add-account")?.addEventListener("click", () => openEditor());
+  container.querySelectorAll("[data-edit-account]").forEach((button) => button.addEventListener("click", () => openEditor(users.find((u) => u.id === button.dataset.editAccount))));
+  container.querySelectorAll("[data-reset-account]").forEach((button) => button.addEventListener("click", () => openEditor(users.find((u) => u.id === button.dataset.resetAccount), true)));
+  container.querySelectorAll("[data-delete-account]").forEach((button) => button.addEventListener("click", async () => {
+    const user = users.find((u) => u.id === button.dataset.deleteAccount);
+    if (!user || !window.confirm(`Hapus akun ${user.name}? Riwayat sesi tetap disimpan.`)) return;
+    try {
+      await deleteUserFromDrive(user.id);
+      updateState((state) => { state.users = state.users.filter((u) => u.id !== user.id); });
+      showToast("Akun dihapus.");
+    } catch (error) { showToast(`Akun gagal dihapus: ${error.message}`); }
+  }));
 }
-
 function renderAdminBooks(container) {
   const s = getState();
   container.innerHTML = `

@@ -218,6 +218,46 @@ function setUserPassword(email, password) {
   throw new Error("Email pengguna tidak ditemukan di sheet Users.");
 }
 
+/**
+ * Jalankan manual dari editor Apps Script untuk menyiapkan akun uji.
+ * Mengatur ulang kata sandi semua akun di Users dan mencatat hasil sekali pakai
+ * di Execution log. Jangan bagikan log secara publik.
+ */
+function resetAndProvisionClientTestAccounts() {
+  setupWorkspace();
+  function addRoleIfMissing(role, name, email, classOrTitle, teacherId, parentId) {
+    var current = userTable_();
+    if (current.rows.some(function (row) { return String(row[current.headers.indexOf("role")]) === role; })) return;
+    if (current.rows.some(function (row) { return String(row[current.headers.indexOf("email")] || "").toLowerCase() === email; })) {
+      throw new Error("Email " + email + " telah dipakai. Ubah email test pada helper ini sebelum menjalankan.");
+    }
+    var record = { id:"u_test_" + role + "_" + Utilities.getUuid().slice(0, 8), role:role, name:name, email:email, class_or_title:classOrTitle || "", teacher_id:teacherId || "", parent_id:parentId || "" };
+    current.sheet.appendRow(current.headers.map(function (header) { return record[header] || ""; }));
+  }
+  addRoleIfMissing("admin", "Admin Uji Quranic", "admin@quranic.id", "Admin Lembaga", "", "");
+  addRoleIfMissing("guru", "Guru Uji Quranic", "guru.test@quranic.id", "Pengajar Uji", "", "");
+  addRoleIfMissing("wali", "Wali Uji Quranic", "wali.test@quranic.id", "Orang Tua Uji", "", "");
+  var allUsers = userTable_();
+  if (!allUsers.rows.some(function (row) { return String(row[allUsers.headers.indexOf("role")]) === "siswa"; })) {
+    var guru = allUsers.rows.map(function (row) { return userFromRow_(allUsers.headers, row); }).filter(function (u) { return u.role === "guru"; })[0];
+    var wali = allUsers.rows.map(function (row) { return userFromRow_(allUsers.headers, row); }).filter(function (u) { return u.role === "wali"; })[0];
+    addRoleIfMissing("siswa", "Siswa Uji Quranic", "siswa.test@quranic.id", "Halaqah Uji", guru.id, wali.id);
+  }
+  var table = userTable_();
+  var credentials = [];
+  table.rows.forEach(function (row, index) {
+    var user = userFromRow_(table.headers, row);
+    var password = "Qe!" + Utilities.getUuid().replace(/-/g, "").slice(0, 21);
+    var salt = Utilities.getUuid();
+    table.sheet.getRange(index + 2, table.headers.indexOf("password_salt") + 1).setValue(salt);
+    table.sheet.getRange(index + 2, table.headers.indexOf("password_hash") + 1).setValue(digest_(salt + password));
+    credentials.push({ role:user.role, name:user.name, email:user.email, temporaryPassword:password });
+  });
+  Logger.log("ONE-TIME CLIENT TEST CREDENTIALS — simpan secara privat:");
+  credentials.forEach(function (item) { Logger.log(JSON.stringify(item)); });
+  return "Selesai. Buka Execution log untuk " + credentials.length + " kredensial sementara.";
+}
+
 function doGet(e) {
   try {
     var action = (e && e.parameter && e.parameter.action) || "ping";
@@ -390,18 +430,62 @@ function doPost(e) {
 
     if (action === "saveUser") {
       if (actor.role !== "admin") throw new Error("FORBIDDEN");
-      var newUser = body.user || {};
-      var initialPassword = String(body.password || "");
-      if (newUser.role !== "siswa" || !newUser.id || !newUser.name || !newUser.email || initialPassword.length < 12) throw new Error("Data siswa tidak lengkap atau kata sandi kurang dari 12 karakter.");
-      var linkedTeacher = findUserById_(newUser.teacherId);
-      var linkedParent = findUserById_(newUser.parentId);
-      if (!linkedTeacher || linkedTeacher.role !== "guru" || !linkedParent || linkedParent.role !== "wali") throw new Error("Relasi guru atau wali tidak valid.");
+      var incoming = body.user || {};
+      var email = String(incoming.email || "").trim().toLowerCase();
+      var role = String(incoming.role || "");
+      var password = String(body.password || "");
+      if (!incoming.id || !incoming.name || !email || ["admin", "guru", "siswa", "wali"].indexOf(role) < 0) throw new Error("Nama, email, ID, dan peran yang valid wajib diisi.");
+      if (role === "siswa") {
+        var linkedTeacher = findUserById_(incoming.teacherId);
+        var linkedParent = findUserById_(incoming.parentId);
+        if (!linkedTeacher || linkedTeacher.role !== "guru" || !linkedParent || linkedParent.role !== "wali") throw new Error("Relasi guru atau wali siswa tidak valid.");
+      }
       var usersTable = userTable_();
-      if (usersTable.rows.some(function (row) { return String(row[usersTable.headers.indexOf("email")] || "").toLowerCase() === String(newUser.email).toLowerCase(); })) throw new Error("Email sudah digunakan.");
-      var userSalt = Utilities.getUuid();
-      var userRecord = { id:newUser.id, role:"siswa", name:newUser.name, email:newUser.email, class_or_title:newUser.className || "", teacher_id:newUser.teacherId, parent_id:newUser.parentId, progress_json:"", password_salt:userSalt, password_hash:digest_(userSalt + initialPassword) };
-      usersTable.sheet.appendRow(usersTable.headers.map(function (header) { return userRecord[header] || ""; }));
+      var idIndex = usersTable.headers.indexOf("id");
+      var emailIndex = usersTable.headers.indexOf("email");
+      var rowIndex = -1;
+      usersTable.rows.forEach(function (row, i) {
+        if (String(row[idIndex]) === String(incoming.id)) rowIndex = i;
+        if (String(row[emailIndex] || "").toLowerCase() === email && String(row[idIndex]) !== String(incoming.id)) throw new Error("Email sudah digunakan.");
+      });
+      var oldUser = rowIndex >= 0 ? userFromRow_(usersTable.headers, usersTable.rows[rowIndex]) : {};
+      if (rowIndex < 0 && password.length < 12) throw new Error("Kata sandi awal minimal 12 karakter.");
+      if (password && password.length < 12) throw new Error("Kata sandi minimal 12 karakter.");
+      if (String(oldUser.id) === String(actor.id) && role !== "admin") throw new Error("Tidak dapat menghapus peran admin Anda sendiri.");
+      var userRecord = {
+        id:String(incoming.id), role:role, name:String(incoming.name).trim(), email:email,
+        class_or_title:String(incoming.className || incoming.title || ""),
+        teacher_id:role === "siswa" ? incoming.teacherId : "", parent_id:role === "siswa" ? incoming.parentId : "",
+        progress_json:oldUser.progress_json || "", password_salt:oldUser.password_salt || "", password_hash:oldUser.password_hash || "",
+      };
+      if (password) {
+        userRecord.password_salt = Utilities.getUuid();
+        userRecord.password_hash = digest_(userRecord.password_salt + password);
+      }
+      if (oldUser.role === "admin" && role !== "admin" && usersTable.rows.filter(function (row) { return String(row[usersTable.headers.indexOf("role")]) === "admin"; }).length < 2) throw new Error("Admin terakhir tidak dapat diubah menjadi peran lain.");
+      var rowValues = usersTable.headers.map(function (header) {
+        return Object.prototype.hasOwnProperty.call(userRecord, header) ? userRecord[header] : (oldUser[header] || "");
+      });
+      if (rowIndex >= 0) usersTable.sheet.getRange(rowIndex + 2, 1, 1, rowValues.length).setValues([rowValues]);
+      else usersTable.sheet.appendRow(rowValues);
       return jsonOut_({ ok: true, user: publicUser_(userRecord) });
+    }
+
+    if (action === "deleteUser") {
+      if (actor.role !== "admin") throw new Error("FORBIDDEN");
+      var targetUser = findUserById_(body.userId);
+      if (!targetUser) throw new Error("Akun tidak ditemukan.");
+      if (String(targetUser.id) === String(actor.id)) throw new Error("Admin tidak dapat menghapus akun yang sedang digunakan.");
+      var deleteUsers = userTable_();
+      if (targetUser.role === "admin" && deleteUsers.rows.filter(function (row) { return String(row[deleteUsers.headers.indexOf("role")]) === "admin"; }).length < 2) throw new Error("Admin terakhir tidak dapat dihapus.");
+      if (targetUser.role === "guru" || targetUser.role === "wali") {
+        var students = deleteUsers.rows.map(function (row) { return userFromRow_(deleteUsers.headers, row); }).filter(function (u) { return u.role === "siswa" && (String(u.teacher_id) === String(targetUser.id) || String(u.parent_id) === String(targetUser.id)); });
+        if (students.length) throw new Error("Pindahkan relasi siswa sebelum menghapus akun ini.");
+      }
+      for (var ui = deleteUsers.rows.length - 1; ui >= 0; ui--) {
+        if (String(deleteUsers.rows[ui][deleteUsers.headers.indexOf("id")]) === String(targetUser.id)) { deleteUsers.sheet.deleteRow(ui + 2); break; }
+      }
+      return jsonOut_({ ok: true });
     }
 
     if (action === "deleteSchedule") {
