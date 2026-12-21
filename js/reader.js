@@ -944,7 +944,7 @@ export function mountInteractiveReader(
     const state = getState();
     const book = currentBook();
     const annotationKey = getAnnotationKey(studentId, local.bookId, local.page);
-    if (!editable && !followTeacherMode && studentId && isGasConnected() && !annotationLoads.has(annotationKey)) {
+    if (!editable && studentId && isGasConnected() && !annotationLoads.has(annotationKey)) {
       annotationLoads.add(annotationKey);
       fetchAnnotationFromDrive(studentId, local.bookId, local.page).then((remoteData) => {
         if (!remoteData || !container.isConnected) return;
