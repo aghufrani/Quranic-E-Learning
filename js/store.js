@@ -252,7 +252,7 @@ try {
       // Only trigger immediate UI re-render for Guru or the participating Siswa (keep Wali async & lightweight)
       const cur = state.users.find((u) => u.id === localUser);
       if (!cur || cur.role !== "wali") {
-        listeners.forEach((fn) => fn(state));
+        listeners.forEach((fn) => fn(state, true));
       }
     }
   };
@@ -261,6 +261,7 @@ try {
 }
 
 window.addEventListener("storage", (e) => {
+  if (channel) return; // BroadcastChannel sudah mengirim pembaruan yang sama.
   if (e.key === STORAGE_KEY && e.newValue) {
     try {
       const incoming = JSON.parse(e.newValue);
@@ -269,7 +270,7 @@ window.addEventListener("storage", (e) => {
       state = { ...incoming, currentUserId: localUser, activeRoute: localRoute };
       const cur = state.users.find((u) => u.id === localUser);
       if (!cur || cur.role !== "wali") {
-        listeners.forEach((fn) => fn(state));
+        listeners.forEach((fn) => fn(state, true));
       }
     } catch {
       // ignore
@@ -1022,6 +1023,6 @@ export const STEP_META = [
   { num: 2, key: "opening_prayer", label: "Doa Pembuka" },
   { num: 3, key: "mode_setup", label: "Lanjut / Ulang" },
   { num: 4, key: "learning", label: "PDF & Tajwid Live" },
-  { num: 5, key: "evaluation", label: "Evaluasi & Saran" },
+  { num: 5, key: "evaluation", label: "Tajwid & Evaluasi" },
   { num: 6, key: "closing", label: "Doa Khotmil & Stop" },
 ];

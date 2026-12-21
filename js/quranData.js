@@ -1,5 +1,5 @@
-// Complete 114 Surahs of the Holy Qur'an — 100% CALIBRATED to books/The_Holy_Quran.pdf (569 pages)
-// Exact start pages extracted directly from The_Holy_Quran.pdf internal outline tree.
+import starts from "./mushaf/starts.js";
+import ranges from "./mushaf/ranges.js";
 
 export const QURAN_PDF_TOTAL_PAGES = 569;
 
@@ -120,6 +120,14 @@ export const QURAN_SURAHS = [
   { num: 114, name: "An-Nas", ayahCount: 6, pdfPage: 569 },
 ];
 
+// Halaman pertama teks ayat bisa berbeda dari halaman judul surah.
+QURAN_SURAHS.forEach(s => { s.pdfPage = starts[s.num-1][0]; });
+
+export function pageRange(page) {
+  const [firstSurah, firstAyah, lastSurah, lastAyah] = ranges[page - 1] || ranges[0];
+  return {firstSurah, firstAyah, lastSurah, lastAyah};
+}
+
 export function getSurahByNum(num) {
   return QURAN_SURAHS.find((s) => s.num === Number(num)) || QURAN_SURAHS[0];
 }
@@ -133,22 +141,10 @@ export function getSurahPageSpan(surahNum) {
   return { startPage, endPage };
 }
 
-/**
- * Calibrated PDF page lookup for a given (surahNum, ayahNum) inside The_Holy_Quran.pdf (569 pages).
- * Uses exact Surah start/end pages extracted from the PDF outline and smoothly interpolates verses across pages.
- */
 export function getCalibratedQuranPdfPage(surahNum, ayahNum = 1, pdfTotalPages = QURAN_PDF_TOTAL_PAGES) {
   const s = getSurahByNum(surahNum);
-  const { startPage, endPage } = getSurahPageSpan(s.num);
-  const ayah = Math.min(Math.max(1, Number(ayahNum) || 1), s.ayahCount);
-
-  let target = startPage;
-  const span = Math.max(0, endPage - startPage);
-  if (span > 0 && ayah > 1) {
-    // Interpolate verse linearly within the exact Surah page span
-    const progress = (ayah - 1) / Math.max(1, s.ayahCount);
-    target = Math.min(endPage, startPage + Math.floor(progress * (span + 0.35)));
-  }
+  const ayah = Math.min(Math.max(1, Math.trunc(Number(ayahNum)) || 1), s.ayahCount);
+  let target = starts[s.num - 1][ayah - 1];
 
   // If user loads a different Mushaf PDF with a different page count, scale proportionally
   if (pdfTotalPages && pdfTotalPages !== QURAN_PDF_TOTAL_PAGES) {

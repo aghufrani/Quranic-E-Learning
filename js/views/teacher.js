@@ -19,6 +19,7 @@ import {
   getStudentPunctualityStats,
   getStudentSchedule,
   getStudentSessions,
+  getStudentTajwidProgress,
   getStudentsForTeacher,
   getUserById,
   GRADE_OPTIONS,
@@ -36,9 +37,9 @@ import {
   buildSurahLabel,
   buildSurahOptionsHtml,
   getCalibratedQuranPdfPage,
+  pageRange,
   getNextQuranPosition,
   getSurahByNum,
-  getSurahForPdfPage,
 } from "../quranData.js";
 import {
   buildCalibratedBookPageOptionsHtml,
@@ -68,7 +69,7 @@ import {
 let sessionTimerInterval = null;
 let stepCleanupFn = null;
 
-function stopLocalTimer() {
+export function stopLocalTimer() {
   if (sessionTimerInterval) {
     clearInterval(sessionTimerInterval);
     sessionTimerInterval = null;
@@ -79,11 +80,14 @@ function stopLocalTimer() {
   }
 }
 
+import { renderOral, renderPerformance, syncTajwid } from "./tajwid.js";
+
 export function renderTeacherView(container, route) {
   stopLocalTimer();
   const me = getCurrentUser();
   if (!me) return;
 
+  if (route === "performance") return renderPerformance(container, getStudentsForTeacher(me.id));
   if (route === "session") {
     renderGuidedSessionWorkspace(container, me);
     return;
@@ -279,8 +283,8 @@ function renderTeacherDashboard(container, teacher) {
     <div class="card">
       <div class="card-header">
         <div>
-          <h3 class="card-title">${icon("users")} Dashboard Progres Seluruh Siswa Ampuan</h3>
-          <p class="card-subtitle">Setiap siswa memiliki progres &amp; anotasi PDF yang terisolasi. Klik <strong>Mulai Sesi</strong> untuk mencatat sesi saat menyimak via WA/Zoom/GMeet.</p>
+          <h3 class="card-title">${icon("users")} Perkembangan siswa</h3>
+          <p class="card-subtitle">Pilih siswa untuk memulai sesi atau meninjau catatan terakhir.</p>
         </div>
       </div>
       <div class="table-wrap">
@@ -396,7 +400,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
           </div>
           <h3 style="margin:0 0 6px; color:var(--text);">Belum Ada Sesi Pembelajaran yang Aktif</h3>
           <p style="margin:0 auto 18px; max-width:480px; font-size:13.5px;">
-            Pilih siswa ampuan di bawah untuk memulai alur sesi terstandar (Pembukaan → Doa Pembuka → Pilih Mode → Materi PDF → Evaluasi &amp; Saran → Doa Khotmil &amp; Stop).
+            Pilih siswa ampuan di bawah untuk memulai alur sesi terstandar (Pembukaan → Doa Pembuka → Pilih Mode → Materi PDF → Tajwid → Evaluasi &amp; Saran → Doa Khotmil &amp; Stop).
           </p>
           <div class="row" style="justify-content:center;">
             ${students
@@ -423,16 +427,17 @@ function renderGuidedSessionWorkspace(container, teacher) {
   const student = getUserById(active.studentId);
   const elapsedSec = Math.floor((Date.now() - new Date(active.startedAt).getTime()) / 1000);
 
-  const setStep = (stepNum) => {
+  const setStep = (stepNum, oral = true) => {
     updateState((st) => {
       if (!st.activeSession) return;
       st.activeSession.currentStep = stepNum;
+      st.activeSession.oralStage = stepNum === 5 && oral;
     });
   };
 
   container.innerHTML = `
     <!-- Active Session Control Strip -->
-    <div class="card" style="margin-bottom:14px; border-color:#c6e2d8; background:linear-gradient(90deg, #f1faf7, #ffffff);">
+    <div class="card session-banner" style="margin-bottom:14px; border-color:#c6e2d8; background:linear-gradient(90deg, #f1faf7, #ffffff);">
       <div class="card-body row-between" style="padding:13px 18px;">
         <div class="row" style="gap:12px;">
           <span class="badge badge-success" style="font-weight:700;">● SESI BERJALAN</span>
@@ -466,7 +471,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
         const isDone = active.currentStep > step.num;
         const isActive = active.currentStep === step.num;
         return `
-          <button type="button" class="step-pill ${isActive ? "active" : ""} ${isDone ? "done" : ""}" data-step="${step.num}">
+          <button type="button" class="step-pill ${isActive ? "active" : ""} ${isDone ? "done" : ""}" aria-label="Tahap ${step.num} · ${esc(step.label)}" data-step="${step.num}">
             <span class="step-num">${isDone ? "✓" : step.num}</span>
             <span class="step-label">${esc(step.label)}</span>
           </button>`;
@@ -490,6 +495,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
   container.querySelector("#btn-jump-stop")?.addEventListener("click", () => setStep(6));
 
   container.querySelector("#btn-cancel-session")?.addEventListener("click", () => {
+    if (!confirm("Batalkan sesi ini? Draf evaluasi dan penilaian lisan tidak akan diterbitkan.")) return;
     updateState((st) => {
       st.activeSession = null;
       st.activeRoute = "dashboard";
@@ -502,6 +508,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
   else if (active.currentStep === 2) renderStep2OpeningPrayer(body, active, setStep);
   else if (active.currentStep === 3) renderStep3ModeSetup(body, active, setStep);
   else if (active.currentStep === 4) renderStep4Learning(body, active, setStep);
+  else if (active.currentStep === 5 && active.oralStage) renderOral(body, active, setStep);
   else if (active.currentStep === 5) renderStep5Evaluation(body, active, setStep);
   else renderStep6Closing(body, active, setStep);
 }
@@ -851,7 +858,7 @@ function renderStep3ModeSetup(container, active, setStep) {
             active.modeType === "tahsin" || active.modeType === "both"
               ? `<div style="padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--surface-subtle);">
                    <div class="row-between" style="margin-bottom:10px;">
-                     <span class="badge badge-success">📖 Blok Tahsin</span>
+                     <span class="badge badge-success">Tahsin</span>
                      ${
                        prevTahsin
                          ? `<span class="badge ${prevTahsin.passed ? "badge-success" : "badge-jali"}">
@@ -933,7 +940,7 @@ function renderStep3ModeSetup(container, active, setStep) {
             active.modeType === "tahfidz" || active.modeType === "both"
               ? `<div style="padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--surface-gold);">
                    <div class="row-between" style="margin-bottom:10px;">
-                     <span class="badge badge-gold">🧠 Blok Tahfidz (Mushaf Al-Qur'an)</span>
+                     <span class="badge badge-gold">Tahfidz (Mushaf Al-Qur'an)</span>
                      ${
                        prevTahfidz
                          ? `<span class="badge ${prevTahfidz.passed ? "badge-success" : "badge-jali"}">
@@ -1156,8 +1163,16 @@ function renderStep3ModeSetup(container, active, setStep) {
 
     pEl?.addEventListener("change", () => {
       const pg = Number(pEl.value || 1);
+      const {firstSurah, firstAyah, lastSurah, lastAyah} = pageRange(pg);
+      const end = firstSurah === lastSurah ? lastAyah : getSurahByNum(firstSurah).ayahCount;
+      sEl.value = firstSurah;
+      aStartEl.innerHTML = buildAyahOptionsHtml(firstSurah, firstAyah);
+      aEndEl.innerHTML = buildAyahOptionsHtml(firstSurah, end, firstAyah);
       updateStateQuiet((st) => {
-        if (st.activeSession) st.activeSession.modules[modKey].page = pg;
+        if (st.activeSession) Object.assign(st.activeSession.modules[modKey], {
+          page:pg, endPage:pg, surahNum:firstSurah, endSurahNum:firstSurah,
+          ayahStart:firstAyah, ayahEnd:end, rangeLabel:buildSurahLabel(firstSurah,firstAyah,end)
+        });
       });
     });
   };
@@ -1201,20 +1216,21 @@ function renderStep4Learning(container, active, setStep) {
   const startPdfPg = isCalibratedBook
     ? getCalibratedBookPdfPage(modCfg.bookId, startBookPg, curJilid)
     : Number(modCfg.page) || 1;
-  let viewerCurrentPage = startPdfPg;
+  let viewerCurrentPage = active.liveViewBookId === modCfg.bookId && active.liveViewMode === activeMod
+    ? active.liveViewPage || startPdfPg : startPdfPg;
 
   container.innerHTML = `
-    <div class="card" style="margin-bottom:14px;">
+    <div class="card lesson-controls">
       <div class="card-body row-between" style="padding:12px 16px;">
         <div class="row" style="gap:8px;">
           ${
             active.modeType === "both"
               ? `<div class="tabs">
                    <button type="button" class="tab-btn ${activeMod === "tahsin" ? "active" : ""}" data-switch-mod="tahsin">
-                     📖 Blok Tahsin
+                     Tahsin
                    </button>
                    <button type="button" class="tab-btn ${activeMod === "tahfidz" ? "active" : ""}" data-switch-mod="tahfidz">
-                     🧠 Blok Tahfidz
+                     Tahfidz
                    </button>
                  </div>`
               : `<span class="badge ${activeMod === "tahfidz" ? "badge-gold" : "badge-success"}" style="font-size:12.5px; padding:5px 12px;">
@@ -1222,6 +1238,8 @@ function renderStep4Learning(container, active, setStep) {
                  </span>`
           }
 
+          <details class="lesson-start" ${matchMedia("(min-width: 861px)").matches ? "open" : ""}>
+          <summary>${icon("sliders")} Awal simakan</summary>
           ${
             isQuran
               ? `<div class="row" style="gap:6px;">
@@ -1259,19 +1277,20 @@ function renderStep4Learning(container, active, setStep) {
                    </select>
                  </div>`
           }
+          </details>
+          <details class="lesson-audio"><summary>${icon("mic")} Rekaman</summary>
+            <div id="step4-full-rec-slot"></div>
+          </details>
         </div>
 
         <div class="row">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-step4-prev">${icon("chevronLeft")} Ubah Mode</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-step4-next">
-            Lanjut ke Evaluasi &amp; Saran ${icon("chevronRight")}
+            Bahas Tajwid ${icon("chevronRight")}
           </button>
         </div>
       </div>
     </div>
-
-    <!-- Optional Full Recitation / Memorization Audio Recorder (Separate from Per-Pin Voice Notes) -->
-    <div id="step4-full-rec-slot" style="margin-bottom:12px;"></div>
 
     <div id="teacher-reader-mount"></div>
 
@@ -1321,7 +1340,7 @@ function renderStep4Learning(container, active, setStep) {
           }
 
           <button type="button" class="btn btn-primary" id="btn-step4-lock-next">
-            ${icon("check")} Kunci Batas Akhir &amp; Lanjut Evaluasi ${icon("chevronRight")}
+            ${icon("check")} Kunci Batas Akhir &amp; Bahas Tajwid ${icon("chevronRight")}
           </button>
         </div>
       </div>
@@ -1332,7 +1351,7 @@ function renderStep4Learning(container, active, setStep) {
   updateStateQuiet((st) => {
     if (!st.activeSession) return;
     st.activeSession.liveViewBookId = modCfg.bookId;
-    st.activeSession.liveViewPage = startPdfPg;
+    st.activeSession.liveViewPage = viewerCurrentPage;
     st.activeSession.liveViewMode = activeMod;
   });
 
@@ -1368,7 +1387,7 @@ function renderStep4Learning(container, active, setStep) {
   const readerApi = mountInteractiveReader(container.querySelector("#teacher-reader-mount"), {
     studentId: active.studentId,
     bookId: modCfg.bookId,
-    page: startPdfPg,
+    page: viewerCurrentPage,
     mode: activeMod,
     editable: true,
     sessionId: active.id,
@@ -1393,12 +1412,14 @@ function renderStep4Learning(container, active, setStep) {
           m.page = page;
           m.endPage = page;
           if (bookId === "book_quran") {
-            const sur = getSurahForPdfPage(page);
+            const {firstSurah, firstAyah} = pageRange(page);
+            const sur = getSurahByNum(firstSurah);
             m.surahNum = sur.num;
             m.endSurahNum = sur.num;
-            m.ayahStart = 1;
-            m.ayahEnd = Math.min(10, sur.ayahCount);
-            m.rangeLabel = buildSurahLabel(sur.num, 1, m.ayahEnd);
+            m.ayahStart = firstAyah;
+            m.ayahEnd = Math.min(firstAyah+9, sur.ayahCount);
+            m.endPage = getCalibratedQuranPdfPage(sur.num,m.ayahEnd);
+            m.rangeLabel = buildSurahLabel(sur.num, firstAyah, m.ayahEnd);
           } else {
             const loc = getBookLocationFromPdfPage(bookId, page);
             m.jilid = loc.jilid || 1;
@@ -1551,8 +1572,8 @@ function renderStep4Learning(container, active, setStep) {
   const syncQuranRange = (jumpToPage = null) => {
     const stS = Number(s4Surah.value);
     const stA = Number(s4Start.value);
-    const enS = Number(s4EndSurah.value);
-    const enA = Number(s4End.value);
+    const enS = Math.max(stS,Number(s4EndSurah.value));
+    const enA = Math.max(enS === stS ? stA : 1,Number(s4End.value));
     const label = buildSurahLabel(stS, stA, enA, enS);
     const pgStart = getCalibratedQuranPdfPage(stS, stA);
     const pgEnd = getCalibratedQuranPdfPage(enS, enA);
@@ -1598,6 +1619,10 @@ function renderStep4Learning(container, active, setStep) {
   s4EndSurah?.addEventListener("change", () => {
     const curS = Number(s4Surah.value);
     const stA = Number(s4Start.value);
+    if (Number(s4EndSurah.value) < curS) {
+      s4EndSurah.value = String(curS);
+      showToast("Surah akhir tidak boleh mendahului awal simakan.");
+    }
     const enS = Number(s4EndSurah.value);
     const enInfo = getSurahByNum(enS);
     const minEnd = enS === curS ? stA : 1;
@@ -1613,12 +1638,17 @@ function renderStep4Learning(container, active, setStep) {
   // 1-Click sync end marker from currently viewed PDF page!
   container.querySelector("#btn-sync-end-from-pdf")?.addEventListener("click", () => {
     if (isQuran) {
-      const sur = getSurahForPdfPage(viewerCurrentPage);
-      if (s4EndSurah) s4EndSurah.value = String(sur.num);
-      const minA = sur.num === Number(s4Surah.value) ? Number(s4Start.value) : 1;
-      if (s4End) s4End.innerHTML = buildAyahOptionsHtml(sur.num, sur.ayahCount, minA);
+      const {lastSurah, lastAyah} = pageRange(viewerCurrentPage);
+      const first = Number(s4Surah.value);
+      const minA = lastSurah === first ? Number(s4Start.value) : 1;
+      if (lastSurah < first || lastAyah < minA) {
+        showToast("Halaman ini mendahului awal simakan. Sesuaikan titik awal lebih dahulu.");
+        return;
+      }
+      s4EndSurah.value = String(lastSurah);
+      s4End.innerHTML = buildAyahOptionsHtml(lastSurah, lastAyah, minA);
       syncQuranRange(null);
-      showToast(`Batas akhir disinkronkan ke QS. ${sur.name} (Hal. ${viewerCurrentPage}) — sesuaikan nomor ayat jika perlu.`);
+      showToast(`Batas akhir halaman ${viewerCurrentPage}: ${getSurahByNum(lastSurah).name} ayat ${lastAyah}.`);
     } else {
       const loc = getBookLocationFromPdfPage(modCfg.bookId, viewerCurrentPage);
       const bp1 = Number(s4StartBp?.value || startBookPg);
@@ -1655,6 +1685,20 @@ function renderStep4Learning(container, active, setStep) {
     showToast(`Batas akhir simakan dikunci: ${getState().activeSession?.modules?.[activeMod]?.rangeLabel || ""}`);
     setStep(5);
   });
+}
+
+function lessonTarget(mod, passed) {
+  if (!passed) return {page:mod.page, text:`Mengulang ${mod.rangeLabel}`};
+  if (mod.bookId === "book_quran") {
+    const nx = getNextQuranPosition(mod.endSurahNum || mod.surahNum, mod.ayahEnd);
+    return {page:nx.pdfPage, text:`Lanjut QS. ${getSurahByNum(nx.surahNum).name} ayat ${nx.ayahStart} (hal. ${nx.pdfPage})`};
+  }
+  if (isIqroBook(mod.bookId) || isUmmiBook(mod.bookId)) {
+    const nx = getNextBookPosition(mod.bookId, mod.endBookPage || mod.bookPage || 1, mod.jilid || 1);
+    return {page:nx.pdfPage, text:`Lanjut ${nx.label} (PDF hal. ${nx.pdfPage})`};
+  }
+  const page = Math.min((Number(mod.endPage || mod.page) || 1)+1,getBookById(mod.bookId)?.pageCount || Infinity);
+  return {page,text:`Lanjut ke hal. ${page}`};
 }
 
 function renderStep5Evaluation(container, active, setStep) {
@@ -1723,15 +1767,7 @@ function renderStep5Evaluation(container, active, setStep) {
               active.modeType === "tahsin" || active.modeType === "both"
                 ? (() => {
                     const tm = active.modules.tahsin;
-                    const tIsQ = tm.bookId === "book_quran";
-                    const tNextText = tIsQ
-                      ? (() => {
-                          const nx = getNextQuranPosition(tm.endSurahNum || tm.surahNum || 1, tm.ayahEnd || 7);
-                          return `Lanjut QS. ${getSurahByNum(nx.surahNum).name} Ayat ${nx.ayahStart}`;
-                        })()
-                      : isIqroBook(tm.bookId) || isUmmiBook(tm.bookId)
-                        ? `Lanjut: ${getNextBookPosition(tm.bookId, tm.endBookPage || tm.bookPage || 1, tm.jilid || 1).label}`
-                        : `Lanjut ke Hal. ${(Number(tm.endPage || tm.page) || 1) + 1}`;
+                    const tNextText = lessonTarget(tm,true).text;
                     const tRepeatText = `Mengulang ${tm.rangeLabel}`;
                     return `<div style="padding:15px; border:1px solid var(--border); border-radius:12px; background:var(--surface-subtle);">
                      <span class="badge badge-success" style="margin-bottom:10px;">Penilaian Tahsin</span>
@@ -1761,8 +1797,7 @@ function renderStep5Evaluation(container, active, setStep) {
               active.modeType === "tahfidz" || active.modeType === "both"
                 ? (() => {
                     const hm = active.modules.tahfidz;
-                    const nx = getNextQuranPosition(hm.endSurahNum || hm.surahNum || 78, hm.ayahEnd || 10);
-                    const hNextText = `Lanjut QS. ${getSurahByNum(nx.surahNum).name} Ayat ${nx.ayahStart} (Hal. ${nx.pdfPage})`;
+                    const hNextText = lessonTarget(hm,true).text;
                     return `<div style="padding:15px; border:1px solid var(--border); border-radius:12px; background:var(--surface-gold);">
                      <span class="badge badge-gold" style="margin-bottom:10px;">Penilaian Tahfidz</span>
                      <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:10px;">Batas Simakan: <strong>${esc(hm.rangeLabel)}</strong></div>
@@ -1866,7 +1901,7 @@ function renderStep5Evaluation(container, active, setStep) {
           <div id="eval-voice-slot" style="margin-bottom:20px;"></div>
 
           <div class="row-between">
-            <button type="button" class="btn btn-secondary" id="btn-step5-prev">${icon("chevronLeft")} Kembali ke PDF</button>
+            <button type="button" class="btn btn-secondary" id="btn-step5-prev">${icon("chevronLeft")} Kembali ke Tajwid</button>
             <button type="button" class="btn btn-primary" id="btn-step5-next">
               Lanjut ke Doa Khotmil &amp; Penutup ${icon("chevronRight")}
             </button>
@@ -2012,7 +2047,7 @@ function renderStep5Evaluation(container, active, setStep) {
 
   container.querySelector("#btn-step5-prev")?.addEventListener("click", () => {
     saveFields(true);
-    setStep(4);
+    setStep(5);
   });
   container.querySelector("#btn-step5-next")?.addEventListener("click", () => {
     saveFields(true);
@@ -2084,7 +2119,7 @@ function renderStep6Closing(container, active, setStep) {
     },
   });
 
-  container.querySelector("#btn-step6-prev")?.addEventListener("click", () => setStep(5));
+  container.querySelector("#btn-step6-prev")?.addEventListener("click", () => setStep(5, false));
   container.querySelector("#btn-stop-session")?.addEventListener("click", () => {
     const s = getState();
     const cur = s.activeSession;
@@ -2124,8 +2159,14 @@ function renderStep6Closing(container, active, setStep) {
     const tahfidzPassed =
       hasTahfidz && Boolean(cur.modules.tahfidz.passed) && isGradePassing(cur.modules.tahfidz.grade);
 
+    const nextT = hasTahsin && lessonTarget(cur.modules.tahsin,tahsinPassed);
+    const nextH = hasTahfidz && lessonTarget(cur.modules.tahfidz,tahfidzPassed);
     const completedSession = {
       id: cur.id,
+      tajwidOral: cur.tajwidOral?.items.length || cur.tajwidOral?.note.trim()
+        ? {...cur.tajwidOral, id: uid("oral"), sessionId: cur.id, teacherName: getCurrentUser().name,
+           createdAt: endedAt, date: endedAt.slice(0, 10)}
+        : null,
       studentId: cur.studentId,
       teacherId: cur.teacherId,
       date: endedAt.slice(0, 10),
@@ -2151,22 +2192,16 @@ function renderStep6Closing(container, active, setStep) {
               ...cur.modules.tahsin,
               passed: tahsinPassed,
               endPage: Number(cur.modules.tahsin.endPage || cur.modules.tahsin.page) || 1,
-              nextPage: tahsinPassed
-                ? (Number(cur.modules.tahsin.endPage || cur.modules.tahsin.page) || 1) + 1
-                : Number(cur.modules.tahsin.page) || 1,
+              nextPage: nextT.page,
             }
           : null,
         tahfidz: hasTahfidz
-          ? (() => {
-              const hm = cur.modules.tahfidz;
-              const nx = getNextQuranPosition(hm.endSurahNum || hm.surahNum || 78, hm.ayahEnd || 10);
-              return {
-                ...hm,
-                passed: tahfidzPassed,
-                endPage: Number(hm.endPage || hm.page) || 1,
-                nextPage: tahfidzPassed ? nx.pdfPage : Number(hm.page) || 1,
-              };
-            })()
+          ? {
+              ...cur.modules.tahfidz,
+              passed: tahfidzPassed,
+              endPage: Number(cur.modules.tahfidz.endPage || cur.modules.tahfidz.page) || 1,
+              nextPage: nextH.page,
+            }
           : null,
       },
       errorSummary: { jali: errSum.jali, khafi: errSum.khafi, lazim: errSum.lazim },
@@ -2179,18 +2214,10 @@ function renderStep6Closing(container, active, setStep) {
       teacherNote:
         cur.teacherNote ||
         "Alhamdulillah sesi berjalan lancar sesuai SOP. Silakan buka file PDF ber-anotasi untuk mengulang bagian bertanda pin.",
-      nextTarget:
-        cur.nextTarget ||
-        [
-          hasTahsin
-            ? `Tahsin: ${tahsinPassed ? `Lanjut Hal. ${(Number(cur.modules.tahsin.page) || 1) + 1}` : `Mengulang Hal. ${cur.modules.tahsin.page || 1}`}`
-            : "",
-          hasTahfidz
-            ? `Tahfidz: ${tahfidzPassed ? `Lanjut Hal. ${(Number(cur.modules.tahfidz.page) || 1) + 1}` : `Mengulang Hal. ${cur.modules.tahfidz.page || 1}`}`
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" | "),
+      nextTarget: cur.nextTarget || [
+        nextT && `Tahsin: ${nextT.text}`,
+        nextH && `Tahfidz: ${nextH.text}`,
+      ].filter(Boolean).join(" | "),
       fullRecitationAudioUrl: cur.fullRecitationAudioUrl || null,
       summaryAudioUrl: cur.summaryAudioUrl || null,
       proofImageUrl: cur.proofImageUrl || null,
@@ -2211,16 +2238,7 @@ function renderStep6Closing(container, active, setStep) {
           stu.progress.tahsin.lastGrade = tm.grade;
           stu.progress.tahsin.lastPassed = tahsinPassed;
           stu.progress.tahsin.percent = Math.min(100, (stu.progress.tahsin.percent || 20) + (tahsinPassed ? 8 : 2));
-          if (cur.nextTarget) {
-            stu.progress.tahsin.nextTarget = cur.nextTarget;
-          } else if (tahsinPassed && (isIqroBook(tm.bookId) || isUmmiBook(tm.bookId))) {
-            const nxt = getNextBookPosition(tm.bookId, tm.endBookPage || tm.bookPage || 1, tm.jilid || 1);
-            stu.progress.tahsin.nextTarget = `Lanjut ${nxt.label} (PDF p.${nxt.pdfPage})`;
-          } else {
-            stu.progress.tahsin.nextTarget = tahsinPassed
-              ? `Lanjut ${bk.title} Hal. ${(Number(tm.endPage || tm.page) || 1) + 1}`
-              : `Mengulang ${tm.rangeLabel}`;
-          }
+          stu.progress.tahsin.nextTarget = cur.nextTarget || nextT.text;
         }
         if (hasTahfidz) {
           stu.progress.tahfidz.bookId = cur.modules.tahfidz.bookId;
@@ -2229,18 +2247,21 @@ function renderStep6Closing(container, active, setStep) {
           stu.progress.tahfidz.lastGrade = cur.modules.tahfidz.grade;
           stu.progress.tahfidz.lastPassed = tahfidzPassed;
           stu.progress.tahfidz.percent = Math.min(100, (stu.progress.tahfidz.percent || 20) + (tahfidzPassed ? 8 : 2));
-          stu.progress.tahfidz.nextTarget =
-            cur.nextTarget ||
-            (tahfidzPassed
-              ? `Lanjut Ziyadah Mushaf Hal. ${(Number(cur.modules.tahfidz.page) || 1) + 1}`
-              : `Mengulang Muraja'ah Mushaf Hal. ${cur.modules.tahfidz.page || 1}`);
+          stu.progress.tahfidz.nextTarget = cur.nextTarget || nextH.text;
         }
+      }
+      if (completedSession.tajwidOral) {
+        const progress = getStudentTajwidProgress(cur.studentId);
+        progress.oralChecks.push(completedSession.tajwidOral);
+        st.tajwidProgress ??= {};
+        st.tajwidProgress[cur.studentId] = progress;
       }
       if (st.studentCheckIns) delete st.studentCheckIns[cur.studentId];
       st.activeSession = null;
       st.activeRoute = "dashboard";
     });
 
+    if (completedSession.tajwidOral) syncTajwid(cur.studentId);
     saveSessionToDrive(completedSession);
     if (completedSession.fullRecitationAudioUrl) {
       uploadAudioToDrive(

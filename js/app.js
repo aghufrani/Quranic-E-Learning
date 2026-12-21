@@ -1,11 +1,12 @@
 // Main Application Shell, Router, Sidebar Navigation & Quick Role Switcher
+import { leaveReader } from "./reader.js";
 import { icon } from "./icons.js";
 import { getCurrentUser, getState, subscribe, updateState } from "./store.js";
 import { isGasConnected } from "./api.js";
 import { esc, initials } from "./ui.js";
 import { renderLogin } from "./views/login.js";
 import { renderAdminView } from "./views/admin.js";
-import { renderTeacherView } from "./views/teacher.js";
+import { renderTeacherView, stopLocalTimer } from "./views/teacher.js";
 import { renderStudentView } from "./views/student.js";
 import { renderParentView } from "./views/parent.js";
 import { openSettingsModal } from "./views/settingsModal.js";
@@ -22,16 +23,20 @@ const NAV_BY_ROLE = {
     { key: "dashboard", label: "Siswa Ampuan", icon: "users" },
     { key: "session", label: "Ruang Sesi Belajar", icon: "play" },
     { key: "history", label: "Riwayat Sesi", icon: "fileText" },
+    { key: "performance", label: "Laporan Perkembangan", icon: "fileText" },
   ],
   siswa: [
     { key: "dashboard", label: "Progres & Jadwal", icon: "layoutDashboard" },
+    { key: "tajwid", label: "Modul Tajwid", icon: "bookOpen" },
     { key: "live", label: "Ikuti Layar Guru", icon: "radio" },
     { key: "review", label: "Buka PDF Ber-Anotasi", icon: "bookOpen" },
+    { key: "performance", label: "Laporan Perkembangan", icon: "fileText" },
   ],
   wali: [
     { key: "dashboard", label: "Pantauan Anak", icon: "layoutDashboard" },
     { key: "pdf", label: "Buka PDF Ber-Anotasi", icon: "bookOpen" },
     { key: "reports", label: "Laporan & Cetak PDF", icon: "fileText" },
+    { key: "performance", label: "Laporan Perkembangan", icon: "fileText" },
   ],
 };
 
@@ -44,7 +49,22 @@ const ROLE_LABELS = {
 
 let mobileSidebarOpen = false;
 
-function renderApp() {
+const shortLabels = {
+  dashboard: "Beranda", session:"Sesi", history:"Riwayat", performance:"Progres", review:"Buku",
+  pdf:"Buku", reports:"Rapor", tajwid:"Tajwid", live:"Kelas", schedules:"Jadwal", users:"Akun",
+  books:"Buku", curriculum:"Materi"
+};
+function setMenu(open) {
+  mobileSidebarOpen = open;
+  document.querySelector("#app-sidebar")?.classList.toggle("open",open);
+  document.querySelector("#btn-mobile-menu")?.setAttribute("aria-expanded",String(open));
+}
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && mobileSidebarOpen) setMenu(false);
+});
+
+let lastScreen = "";
+function renderApp(_, remote = false) {
   const root = document.getElementById("app");
   if (!root) return;
 
@@ -52,6 +72,9 @@ function renderApp() {
   const user = getCurrentUser();
 
   if (!user) {
+    stopLocalTimer();
+    leaveReader();
+    lastScreen = "";
     renderLogin(root);
     return;
   }
@@ -60,6 +83,26 @@ function renderApp() {
   const activeNav = navItems.find((n) => n.key === s.activeRoute) || navItems[0];
   const currentRoute = activeNav ? activeNav.key : "dashboard";
 
+  // Pembaruan sesi dari tab lain tidak boleh menghapus jawaban yang belum dikirim.
+  if (currentRoute === "tajwid" && root.querySelector("#view-outlet form") &&
+      root.querySelector("#view-outlet").dataset.moduleStudent === user.id) return;
+
+  const active = s.activeSession;
+  const screen = [user.id,currentRoute,...(["live","session"].includes(currentRoute) ?
+    [active?.id,active?.currentStep,active?.oralStage] : [])].join(":");
+  if (remote && screen === lastScreen) {
+    const follow = root.querySelector("#student-follow-reader");
+    if (follow?.reader && active?.studentId === user.id) {
+      follow.reader.setContext(active.liveViewBookId,active.liveViewPage,active.liveViewMode);
+      return;
+    }
+    // Sinkronisasi tab lain tidak boleh memutus rekaman atau goresan guru.
+    if (root.querySelector("#teacher-reader-mount") || root.querySelector(".reader-full")) return;
+  }
+  if (lastScreen !== screen) window.scrollTo(0,0);
+  lastScreen = screen;
+  if (user.role !== "guru") stopLocalTimer();
+  leaveReader();
   const connected = isGasConnected();
   const hasTeacherSession = user.role === "guru" && Boolean(s.activeSession);
   const hasStudentLiveSession =
@@ -127,11 +170,19 @@ function renderApp() {
           </button>
         </div>
       </aside>
+      <button class="nav-shade" aria-label="Tutup menu"></button>
+      <nav class="phone-nav no-print" aria-label="Menu utama">
+        ${navItems.map(item => `<button type="button" data-mobile-route="${item.key}"
+          ${item.key===currentRoute ? 'aria-current="page"' : ""}
+          class="${item.key==="live" && hasStudentLiveSession || item.key==="session" && hasTeacherSession ? "in-session" : ""}">
+          ${icon(item.key==="performance" ? "barChart" : item.icon)}<span>${shortLabels[item.key]}</span>
+        </button>`).join("")}
+      </nav>
 
       <div class="main-wrap">
         <header class="topbar">
           <div class="topbar-left">
-            <button type="button" class="btn btn-ghost btn-icon mobile-menu-btn" id="btn-mobile-menu" aria-label="Menu">
+            <button type="button" class="btn btn-ghost btn-icon mobile-menu-btn" id="btn-mobile-menu" aria-label="Menu" aria-controls="app-sidebar" aria-expanded="${mobileSidebarOpen}">
               ${icon("menu")}
             </button>
             <h1 class="page-title">${esc(activeNav?.label || "Dashboard")}</h1>
@@ -157,6 +208,10 @@ function renderApp() {
     </div>
   `;
 
+  root.querySelector(".nav-shade").onclick = () => setMenu(false);
+  root.querySelectorAll("[data-mobile-route]").forEach(b => {
+    b.onclick = () => root.querySelector(`[data-route="${b.dataset.mobileRoute}"]`).click();
+  });
   root.querySelectorAll("[data-route]").forEach((btn) => {
     btn.addEventListener("click", () => {
       mobileSidebarOpen = false;
@@ -188,8 +243,7 @@ function renderApp() {
   });
 
   root.querySelector("#btn-mobile-menu")?.addEventListener("click", () => {
-    mobileSidebarOpen = !mobileSidebarOpen;
-    root.querySelector("#app-sidebar")?.classList.toggle("open", mobileSidebarOpen);
+    setMenu(!mobileSidebarOpen);
   });
 
   root.querySelector("#btn-open-settings")?.addEventListener("click", () => {
@@ -201,6 +255,14 @@ function renderApp() {
   else if (user.role === "guru") renderTeacherView(outlet, currentRoute);
   else if (user.role === "siswa") renderStudentView(outlet, currentRoute);
   else if (user.role === "wali") renderParentView(outlet, currentRoute);
+  for (const table of outlet.querySelectorAll("table.table")) {
+    if (!table.tHead) continue;
+    const labels = [...table.tHead.querySelectorAll("th")].map(h => h.textContent.trim());
+    table.classList.add("phone-cards");
+    table.querySelectorAll("tbody tr").forEach(row => {
+      [...row.cells].forEach((td,i) => { if (td.colSpan === 1) td.dataset.label = labels[i] || ""; });
+    });
+  }
 }
 
 subscribe(renderApp);

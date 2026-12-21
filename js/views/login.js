@@ -13,7 +13,7 @@ export function renderLogin(container) {
       user: pickByRole("guru"),
       badge: "Pengajar",
       badgeClass: "badge-primary",
-      title: "Masuk sebagai Guru",
+      title: "Guru",
       desc: "Kelola siswa ampuan, buka PDF asli (putar & cari hal.), tandai multi-kesalahan + suara, terima saran lanjut & tutup dengan Doa Khotmil.",
     },
     {
@@ -21,7 +21,7 @@ export function renderLogin(container) {
       user: pickByRole("wali"),
       badge: "Orang Tua",
       badgeClass: "badge-gold",
-      title: "Masuk sebagai Wali",
+      title: "Wali",
       desc: "Pantau progres pasca-sesi yang ringan, analitik kesalahan dominan, apresiasi guru, buka PDF ber-anotasi & cetak rapor PDF.",
     },
     {
@@ -29,7 +29,7 @@ export function renderLogin(container) {
       user: pickByRole("siswa"),
       badge: "Santri / Siswa",
       badgeClass: "badge-lazim",
-      title: "Masuk sebagai Siswa",
+      title: "Siswa",
       desc: "Lihat apresiasi guru, progres Tahsin & Tahfidz, lalu buka langsung file PDF buku ajar dan klik pin koreksi untuk belajar ulang.",
     },
     {
@@ -37,7 +37,7 @@ export function renderLogin(container) {
       user: pickByRole("admin"),
       badge: "Pengelola",
       badgeClass: "badge-neutral",
-      title: "Masuk sebagai Admin",
+      title: "Admin",
       desc: "Atur akun & relasi, katalog 8 PDF Google Drive, SOP Doa Pembuka–Khotmil–Penutup, dan Template Tajwid.",
     },
   ];
@@ -53,11 +53,11 @@ export function renderLogin(container) {
               </div>
               <div>
                 <div style="font-weight:800; font-size:15px;">Quranic E-Learning</div>
-                <div style="font-size:11.5px; opacity:0.8;">Tahsin &amp; Tahfidz Platform</div>
+                <div style="font-size:11.5px; opacity:0.8;">Tahsin dan Tahfidz</div>
               </div>
             </div>
 
-            <h1>Pembelajaran Al-Qur'an Terstruktur &amp; Ringan</h1>
+            <h1>Belajar membaca dan menghafal Al-Qur’an</h1>
             <p>
               Platform Tahsin &amp; Tahfidz berbasis <strong>Google Drive</strong> &amp; serverless yang mendampingi
               kelas daring (WA / Zoom / GMeet) dengan <strong>buku PDF sumber asli</strong> dan evaluasi otomatis.
@@ -77,9 +77,9 @@ export function renderLogin(container) {
         </section>
 
         <section class="login-body">
-          <h2>Pilih Peran untuk Masuk</h2>
+          <h2>Masuk sebagai</h2>
           <p style="margin:0; font-size:13px; color:var(--text-secondary);">
-            Klik salah satu peran di bawah untuk mencoba prototipe. Anda juga dapat berganti peran kapan saja dari sidebar kiri.
+            Gunakan akun demo untuk mencoba kelas. Anda bisa berganti peran melalui menu utama.
           </p>
 
           <div class="role-cards">
@@ -99,7 +99,7 @@ export function renderLogin(container) {
           <div class="divider"></div>
 
           <div class="form-group" style="margin-bottom:0;">
-            <label class="form-label" for="login-specific-user">Atau masuk sebagai akun demo spesifik:</label>
+            <label class="form-label" for="login-specific-user">Atau pilih akun demo</label>
             <div class="row" style="flex-wrap:nowrap;">
               <select id="login-specific-user" class="select">
                 ${s.users

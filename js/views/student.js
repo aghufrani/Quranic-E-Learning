@@ -24,14 +24,19 @@ import { categoryMeta, esc, gradeBadge, modeBadge, showToast } from "../ui.js";
 
 let reviewContext = {
   bookId: null,
-  page: 1,
+  page: null,
   mode: "tahsin",
 };
+
+import { renderModule, renderPerformance, renderOral } from "./tajwid.js";
 
 export function renderStudentView(container, route) {
   const me = getCurrentUser();
   if (!me) return;
+  if (reviewContext.studentId !== me.id) reviewContext = {studentId:me.id};
 
+  if (route === "tajwid") return renderModule(container, me);
+  if (route === "performance") return renderPerformance(container, [me]);
   if (route === "live") {
     renderStudentLiveFollow(container, me);
     return;
@@ -44,7 +49,7 @@ export function renderStudentView(container, route) {
 }
 
 function openPdfAt(bookId, page, mode) {
-  reviewContext = { bookId, page, mode };
+  reviewContext = {studentId:getCurrentUser().id, bookId, page, mode};
   updateState((st) => {
     st.activeRoute = "review";
   });
@@ -177,7 +182,8 @@ function renderStudentLiveFollow(container, student) {
     `;
   } else if (stepNum === 4) {
     stage.innerHTML = `<div id="student-follow-reader"></div>`;
-    mountInteractiveReader(stage.querySelector("#student-follow-reader"), {
+    const mount = stage.querySelector("#student-follow-reader");
+    mount.reader = mountInteractiveReader(mount, {
       studentId: student.id,
       bookId: liveBookId,
       page: livePage,
@@ -186,6 +192,8 @@ function renderStudentLiveFollow(container, student) {
       followTeacherMode: true,
       allowBookSwitch: false,
     });
+  } else if (stepNum === 5 && active.oralStage) {
+    renderOral(stage, active);
   } else if (stepNum === 5) {
     stage.innerHTML = `
       <div class="card">
@@ -548,19 +556,19 @@ function renderStudentReview(container, student) {
   const activeMode = reviewContext.mode || "tahsin";
 
   container.innerHTML = `
-    <div class="card" style="margin-bottom:14px;">
+    <div class="card review-controls" style="margin-bottom:14px;">
       <div class="card-body row-between" style="padding:12px 16px;">
         <div class="row">
           <div class="tabs">
             <button type="button" class="tab-btn ${activeMode === "tahsin" ? "active" : ""}" id="rev-tab-tahsin">
-              📖 PDF Tahsin
+              Tahsin
             </button>
             <button type="button" class="tab-btn ${activeMode === "tahfidz" ? "active" : ""}" id="rev-tab-tahfidz">
-              🧠 PDF Mushaf Tahfidz
+              Mushaf Tahfidz
             </button>
           </div>
           <span style="font-size:12.5px; color:var(--text-secondary);">
-            Klik langsung pin bernomor di atas halaman PDF untuk membaca koreksi &amp; memutar contoh suara guru.
+            Ketuk pin untuk membaca catatan dan memutar contoh suara guru.
           </span>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" id="rev-back-dash">${icon("chevronLeft")} Dashboard</button>

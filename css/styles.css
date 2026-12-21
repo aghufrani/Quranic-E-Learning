@@ -1846,3 +1846,43 @@ table.table {
     break-inside: avoid;
   }
 }
+
+/* Modul dan laporan Tajwid */
+.tj { display:grid; gap:18px; min-width:0; grid-template-columns:minmax(0,1fr); line-height:1.65; overflow-wrap:anywhere }
+.tj h2,.tj h3,.tj p { margin:0 0 10px }
+.tj > button { justify-self:start }
+.tj-intro { padding:24px; background:var(--surface-mint); color:var(--primary); border:1px solid var(--border); border-radius:18px }
+.tj-metrics,.tj-grid { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr)) }
+.tj-metrics { grid-template-columns:repeat(4,1fr); margin:16px 0 }
+.tj-metrics span { font-size:13px; border-left:3px solid var(--gold); padding-left:12px }
+.tj-metrics b { display:block; font-size:22px }
+.tj-chapter { display:grid; gap:10px; text-align:left; color:var(--text-secondary); font:inherit; background:white; border:1px solid var(--border); border-radius:16px; padding:20px; cursor:pointer }
+.tj-chapter:hover,.tj-option:hover { border-color:var(--primary); background:var(--surface-mint) }
+.tj-chapter b { color:var(--primary); font-size:17px }
+.tj-chapter span { font-size:13px }
+.tj-actions { display:flex; gap:10px; align-items:end; flex-wrap:wrap }
+.tj figure { margin:12px 0; background:var(--surface-gold); padding:16px; border-radius:12px }
+.tj [lang=ar] { font:30px/1.9 Amiri,serif; color:var(--primary); margin-bottom:10px }
+.tj ul { padding-left:20px; margin:8px 0 }
+.tj li { margin-bottom:6px }
+.tj-option,.tj-question { display:block; border:1px solid var(--border); border-radius:10px; margin:10px 0; padding:12px; cursor:pointer }
+.tj-option:has(:checked) { background:var(--primary-soft); border-color:var(--primary) }
+.tj input { accent-color:var(--primary) }
+.tj-scroll { overflow:auto }
+.tj table { border-collapse:collapse; width:100%; text-align:left; font-size:14px; overflow-wrap:normal }
+.tj th,.tj td { padding:10px; border-bottom:1px solid var(--border); vertical-align:top }
+.tj th,.tj summary { color:var(--primary); font-weight:700; cursor:pointer }
+.tj details { padding:10px 0 }
+.tj .select { margin-top:6px; max-width:100% }
+@media(max-width:700px) {
+  .tj-metrics { grid-template-columns:1fr 1fr }
+  .tj-intro { padding:16px }
+  .tj-actions label { min-width:0 }
+}
+@media print {
+  .tj { display:block }
+  .tj .card,.tj-intro { margin-bottom:12px; break-inside:avoid }
+  .tj-scroll { overflow:visible }
+  .tj td,.tj th { padding:5px; font-size:11px }
+  .tj .no-print { display:none }
+}

@@ -1,10 +1,5 @@
-// Real PDF.js Source-Book Reader with:
-// - Calibrated 114 Surah/Ayat, Iqro' Jilid 1–6, and UMMI Jilid 1–6 (40 hal./jilid)
-// - Rotation, Page Jump/Search, Zoom
-// - Pin Hide/Show, Drag-to-Reposition, Tap-to-Edit (multi-error + per-pin voice note)
-// - Mature Teacher-Controlled Per-Ayat / 15-Line Mushaf Blur Curtain (asymmetric Teacher-Peek vs Student-Opaque)
-// - Pure Student Follow-Teacher Live Mode (read-only mirror of Teacher's screen)
-
+import { readerHeader, readerDock } from "./readerControls.js";
+import { pageWords, verseLinks, wordAt, toggleGroup, maskMarkup, pagePoint } from "./mushafMask.js";
 import { icon } from "./icons.js";
 import {
   getAnnotatedPagesForBook,
@@ -27,6 +22,7 @@ import {
 } from "./api.js";
 import {
   buildPageOptionsHtml,
+  pageRange,
   buildSurahOptionsHtml,
   getCalibratedQuranPdfPage,
   getSurahByNum,
@@ -44,43 +40,60 @@ import {
 import { categoryMeta, esc, mountVoiceRecorder, openModal, showToast } from "./ui.js";
 
 const loadedPdfDocs = new Map();
+const pendingDocs = new Map();
 let pdfJsLoadingPromise = null;
 
 const readerPrefs = {
-  tool: "pin", // 'pin' | 'blur' | 'pen' | 'highlighter'
+  tool: "pan",
   color: "#dc2626",
   hidePins: false,
   studentBlurPreview: false, // Teacher can toggle preview of what student sees
   selfMaskLevel: "off", // Student offline self-study full-page blur ('off'|'partial'|'full')
-  zoom: 1,
   selectedPinId: null,
 };
 
 function ensurePdfJs() {
-  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
-  if (pdfJsLoadingPromise) return pdfJsLoadingPromise;
-  pdfJsLoadingPromise = new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
-    script.onload = () => {
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-      resolve(window.pdfjsLib);
-    };
-    script.onerror = () => reject(new Error("Gagal memuat library PDF.js dari CDN."));
-    document.head.appendChild(script);
+  pdfJsLoadingPromise ??= import("../vendor/pdfjs/pdf.min.mjs").then(pdf => {
+    pdf.GlobalWorkerOptions.workerSrc = new URL("../vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+    return pdf;
+  }).catch(err => {
+    pdfJsLoadingPromise = null;
+    throw err;
   });
   return pdfJsLoadingPromise;
 }
 
+// Batasi worker PDF di ponsel dan gabungkan permintaan yang sedang berlangsung.
 async function loadBookPdfDocument(book) {
-  if (loadedPdfDocs.has(book.id)) return loadedPdfDocs.get(book.id);
+  const id = book.id;
+  if (loadedPdfDocs.has(id)) {
+    const doc = loadedPdfDocs.get(id);
+    loadedPdfDocs.delete(id);
+    loadedPdfDocs.set(id, doc);
+    return doc;
+  }
+  if (!pendingDocs.has(id)) {
+    const request = openBook(book).then(doc => {
+      loadedPdfDocs.set(id,doc);
+      if (loadedPdfDocs.size > 2) {
+        const oldest = loadedPdfDocs.keys().next().value;
+        const previous = loadedPdfDocs.get(oldest);
+        loadedPdfDocs.delete(oldest);
+        previous.destroy().catch(err => console.warn(err));
+      }
+      return doc;
+    }).finally(() => pendingDocs.delete(id));
+    pendingDocs.set(id,request);
+  }
+  return pendingDocs.get(id);
+}
+
+async function openBook(book) {
   const pdfjsLib = await ensurePdfJs();
 
   if (book.localPdfPath) {
     try {
       const doc = await pdfjsLib.getDocument({ url: book.localPdfPath }).promise;
-      loadedPdfDocs.set(book.id, doc);
       return doc;
     } catch (err) {
       console.warn("Gagal memuat PDF lokal, mencoba Google Drive:", err);
@@ -94,7 +107,6 @@ async function loadBookPdfDocument(book) {
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       const doc = await pdfjsLib.getDocument({ data: bytes }).promise;
-      loadedPdfDocs.set(book.id, doc);
       return doc;
     }
   }
@@ -105,7 +117,12 @@ async function loadBookPdfDocument(book) {
 function strokesToSvgMarkup(strokes) {
   return (strokes || [])
     .map((st) => {
-      if (!st.points || st.points.length < 2) return "";
+      if (!st.points?.length) return "";
+      if (st.tool === "dot") {
+        const {x,y} = st.points[0];
+        return `<ellipse cx="${x}" cy="${y}" rx="1.05" ry="${1.05*st.ratio}" fill="${esc(st.color)}"/>`;
+      }
+      if (st.points.length < 2) return "";
       const d = st.points
         .map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`)
         .join(" ");
@@ -116,28 +133,31 @@ function strokesToSvgMarkup(strokes) {
     .join("");
 }
 
-/**
- * Generates a calibrated 15-line Mushaf curtain grid covering the exact Arabic text lines
- * of The_Holy_Quran.pdf (top 8.5% to bottom 91.5%, left 8.5%, width 83%).
- */
-function build15LineMushafCurtains() {
-  const lines = 15;
-  const topStart = 8.5;
-  const totalH = 83.0;
-  const rowH = totalH / lines;
-  const regions = [];
-  for (let i = 0; i < lines; i++) {
-    regions.push({
-      id: uid("blur"),
-      x: 8.5,
-      y: Number((topStart + i * rowH).toFixed(2)),
-      w: 83.0,
-      h: Number((rowH - 0.35).toFixed(2)),
-      blurred: true,
-      label: `Baris ${i + 1}`,
-    });
+// Layar penuh CSS juga tersedia pada peramban tanpa Fullscreen API.
+let fullReader = null;
+function setFullScreen(host, enabled) {
+  fullReader = enabled ? host : null;
+  const options = host.querySelector(".reader-options");
+  if (options) options.open = false;
+  host.classList.toggle("reader-full", enabled);
+  const button = host.querySelector("#reader-full");
+  button?.setAttribute("aria-label", enabled ? "Keluar dari layar penuh" : "Layar penuh");
+  button?.setAttribute("title", button.getAttribute("aria-label"));
+  if (enabled && !document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else if (!enabled && document.fullscreenElement === document.documentElement) {
+    document.exitFullscreen().catch(() => {});
   }
-  return regions;
+}
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement && fullReader) setFullScreen(fullReader, false);
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && fullReader && !document.querySelector(".modal-panel")) setFullScreen(fullReader, false);
+});
+export function leaveReader() {
+  if (fullReader) setFullScreen(fullReader, false);
+  document.querySelector(".reader-shell")?.disposeReader?.();
 }
 
 export function mountInteractiveReader(
@@ -158,14 +178,20 @@ export function mountInteractiveReader(
     bookId: bookId || getState().books[0].id,
     page: Math.max(1, Number(page) || 1),
     totalPages: null,
-    tool: editable ? readerPrefs.tool : "view",
+    tool: editable ? readerPrefs.tool : "pan",
+    panel: "",
+    words: [],
+    practice: new Map(),
+    links: new Map(),
+    pageRatio: 0.707,
+    collapsed: false,
     color: readerPrefs.color,
     hidePins: followTeacherMode
       ? Boolean(getState().activeSession?.hidePins)
       : readerPrefs.hidePins,
     studentBlurPreview: readerPrefs.studentBlurPreview,
     selfMaskLevel: mode === "tahfidz" && !followTeacherMode ? readerPrefs.selfMaskLevel : "off",
-    zoom: readerPrefs.zoom || 1,
+    zoom: 1,
     selectedPinId: readerPrefs.selectedPinId,
     isDrawing: false,
     activePoints: [],
@@ -176,6 +202,25 @@ export function mountInteractiveReader(
     pdfStatus: "loading",
     pdfErrorMsg: "",
   };
+
+  container.classList.add("reader-shell");
+  const $ = selector => container.querySelector(selector);
+  const data = () => getPageAnnotations(studentId, local.bookId, local.page);
+  const calibrated = () => local.bookId === "book_quran";
+  const maskTools = ["word", "ayah", "blur"];
+  if (maskTools.includes(local.tool) && !calibrated()) local.tool = "pan";
+  let cached = null;
+  let renderTask = null;
+  let localDoc = null;
+  container.disposeReader = () => {
+    local.renderSeq++;
+    renderTask?.cancel();
+    local.dockObserver?.disconnect();
+    localDoc?.destroy().catch(err => console.warn(err));
+    cached = null;
+  };
+  let previousKey = "";
+  let previousScroll = [0, 0];
 
   function currentBook() {
     return getBookById(local.bookId);
@@ -194,12 +239,12 @@ export function mountInteractiveReader(
       if (!s.bookRotations) s.bookRotations = {};
       s.bookRotations[local.bookId] = next;
     });
-    renderPdfCanvas();
+    layoutPage();
     const degEl = container.querySelector("#reader-rot-badge");
     if (degEl) degEl.textContent = `${next}°`;
   }
 
-  function persistPageData(mutator) {
+  function persistPageData(mutator, linked = []) {
     const key = getAnnotationKey(studentId, local.bookId, local.page);
     let savedSnapshot = null;
     updateStateQuiet((s) => {
@@ -211,6 +256,11 @@ export function mountInteractiveReader(
       }
       mutator(s.annotations[key]);
       savedSnapshot = s.annotations[key];
+      for (const part of linked) {
+        const other = getAnnotationKey(studentId,local.bookId,part.page);
+        const entry = s.annotations[other] ??= {pins:[],strokes:[],blurRegions:[]};
+        entry.wordMask = part.hidden;
+      }
       // Sync live view state to activeSession so Student following Teacher updates immediately!
       if (s.activeSession && s.activeSession.studentId === studentId) {
         s.activeSession.liveViewBookId = local.bookId;
@@ -222,14 +272,21 @@ export function mountInteractiveReader(
     });
     if (savedSnapshot) {
       saveAnnotationToDrive(studentId, local.bookId, local.page, savedSnapshot);
+      for (const part of linked) {
+        saveAnnotationToDrive(studentId,local.bookId,part.page,getPageAnnotations(studentId,local.bookId,part.page));
+      }
     }
   }
 
   function goToPage(targetPage) {
-    const max = local.totalPages || 9999;
+    const max = local.totalPages || currentBook().pageCount || 9999;
     const clamped = Math.min(Math.max(1, Math.floor(Number(targetPage) || 1)), max);
-    if (clamped === local.page && local.pdfStatus === "ready") return;
+    if (clamped === local.page && local.pdfStatus === "ready") {
+      if ($("#reader-page-input")) $("#reader-page-input").value = clamped;
+      return;
+    }
     local.page = clamped;
+    if ($(".reader-options")) $(".reader-options").open = false;
     local.selectedPinId = null;
     readerPrefs.selectedPinId = null;
     if (editable) {
@@ -286,7 +343,7 @@ export function mountInteractiveReader(
         .join("");
 
     openModal({
-      title: `${icon("pin")} Pin Cepat Template Kesalahan (Saat Menyimak)`,
+      title: `${icon("pin")} Tambah pin koreksi`,
       wide: true,
       bodyHtml: `
         <div class="form-group">
@@ -301,7 +358,7 @@ export function mountInteractiveReader(
 
         <div class="form-group">
           <div class="row-between" style="margin-bottom:8px;">
-            <label class="form-label" style="margin:0;">Pilih Template Kesalahan (Bisa Multi-Kesalahan dalam 1 Pin)</label>
+            <label class="form-label" style="margin:0;">Pilih satu atau beberapa kesalahan</label>
             <div class="row" style="gap:6px;">
               <span class="badge badge-jali">● Lahn Jali</span>
               <span class="badge badge-khafi">● Lahn Khafi</span>
@@ -600,6 +657,19 @@ export function mountInteractiveReader(
       renderSearchPanel();
       return;
     }
+    const reference = calibrated() && !localDoc && q.match(/^(\d{1,3})\s*:\s*(\d{1,3})$/);
+    if (reference) {
+      const surah = getSurahByNum(reference[1]);
+      const ayah = Number(reference[2]);
+      if (surah.num !== Number(reference[1]) || !ayah || ayah > surah.ayahCount) {
+        showToast("Periksa nomor surah dan ayat.");
+        return;
+      }
+      local.searchResults = null;
+      goToPage(getCalibratedQuranPdfPage(surah.num,ayah));
+      showToast(`${surah.name} ayat ${ayah} · hal. ${local.page}`);
+      return;
+    }
     if (/^\d+$/.test(q)) {
       const target = Number(q);
       local.searchResults = null;
@@ -608,7 +678,7 @@ export function mountInteractiveReader(
       return;
     }
 
-    const doc = loadedPdfDocs.get(local.bookId);
+    const doc = localDoc || loadedPdfDocs.get(local.bookId);
     if (!doc) {
       showToast("Tunggu hingga dokumen PDF selesai dimuat.");
       return;
@@ -693,10 +763,98 @@ export function mountInteractiveReader(
     });
   }
 
+  function layoutPage() {
+    const rot = currentRotation();
+    const side = rot % 180 !== 0;
+    const frame = $("#book-page-frame");
+    const paper = $(".reader-paper");
+    frame.style.aspectRatio = side ? 1 / local.pageRatio : local.pageRatio;
+    frame.style.width = `min(${local.zoom * 100}%, ${local.zoom * (side ? 1120 : 800)}px)`;
+    paper.style.width = side ? `${100 * local.pageRatio}%` : "100%";
+    paper.style.height = side ? `${100 / local.pageRatio}%` : "100%";
+    paper.style.setProperty("--angle", rot + "deg");
+    $("#reader-fit").textContent = Math.round(local.zoom * 100) + "%";
+  }
+
+  function zoomTo(next, focusX, focusY) {
+    const stage = $(".book-stage-outer");
+    const frame = $("#book-page-frame");
+    const origin = stage.getBoundingClientRect();
+    const old = frame.getBoundingClientRect();
+    const x = ((focusX ?? origin.left + stage.clientWidth/2) - old.left) / old.width;
+    const y = ((focusY ?? origin.top + stage.clientHeight/2) - old.top) / old.height;
+    local.zoom = Math.min(4, Math.max(0.75,next));
+    layoutPage();
+    const now = frame.getBoundingClientRect();
+    stage.scrollBy(now.left-old.left+x*(now.width-old.width), now.top-old.top+y*(now.height-old.height));
+  }
+
+  function hiddenWords() {
+    return editable || followTeacherMode ? data().wordMask || [] : local.practice.get(local.page) || [];
+  }
+
+  function paintMasks(message) {
+    const hidden = hiddenWords();
+    const opaque = !editable || local.studentBlurPreview;
+    $("#word-layer").innerHTML = maskMarkup(local.words, hidden, opaque);
+    container.querySelectorAll("[data-map]").forEach(b => b.disabled = !local.words.length);
+
+    const status = $("[data-mask-status]");
+    if (status) {
+      const hint = local.tool === "blur" ? "Tarik kotak, ketuk untuk membuka." :
+        local.words.length ? `Ketuk ${local.tool==="word" ? "kata" : "ayat"} untuk menutup atau membuka.` : "Peta kata tidak tersedia pada PDF ini.";
+      status.textContent = (message || hint) + (local.words.length ? ` · ${hidden.length}/${local.words.length} kata` : "");
+    }
+  }
+
+  function applyMask(hidden, message, linked = []) {
+    if (editable) persistPageData(p => { p.wordMask = hidden; },linked);
+    else {
+      local.practice.set(local.page,hidden);
+      for (const part of linked) local.practice.set(part.page,part.hidden);
+    }
+    paintMasks(message);
+  }
+
+  function selectWord(w, reveal = false) {
+    const byVerse = local.tool === "ayah";
+    const next = toggleGroup(local.words, hiddenWords(), w, byVerse, reveal);
+    const name = w.ayah ? `${getSurahByNum(w.surah).name} ${w.ayah}` : "Basmalah";
+    const part = byVerse ? name : `${name}, kata ${w.number}`;
+    const close = next.includes(w.index);
+    const links = byVerse ? local.links.get(w.verse) || [] : [];
+    const linked = links.map(({page,ids}) => {
+      const mask = new Set(editable ? getPageAnnotations(studentId,local.bookId,page).wordMask : local.practice.get(page));
+      for (const i of ids) {
+        if (close) mask.add(i);
+        else mask.delete(i);
+      }
+      return {page,hidden:[...mask].sort((a,b)=>a-b)};
+    });
+    const extent = links.length ? ` (${links.length+1} halaman)` : "";
+    applyMask(next, `${part}${extent} · ${close ? "tertutup" : "terbuka"}`,linked);
+  }
+
+  function ready() {
+    local.pdfStatus = "ready";
+    layoutPage();
+    paintMasks();
+    $("#pdf-loading-overlay").style.display = "none";
+    $(".book-stage-outer").scrollTo(...previousScroll);
+  }
+
   async function renderPdfCanvas() {
     const seq = ++local.renderSeq;
     const book = currentBook();
     const canvas = container.querySelector("#pdf-real-canvas");
+    if (cached) {
+      cached.className = canvas.className;
+      canvas.replaceWith(cached);
+      ready();
+      return;
+    }
+    local.pdfStatus = "loading";
+    renderTask?.cancel();
     const frame = container.querySelector("#book-page-frame");
     const statusBox = container.querySelector("#pdf-loading-overlay");
     if (!canvas || !frame) return;
@@ -707,8 +865,8 @@ export function mountInteractiveReader(
     }
 
     try {
-      const doc = await loadBookPdfDocument(book);
-      if (seq !== local.renderSeq) return;
+      const doc = localDoc || await loadBookPdfDocument(book);
+      if (seq !== local.renderSeq || !container.isConnected) return;
 
       local.totalPages = doc.numPages;
       if (local.page > doc.numPages) local.page = doc.numPages;
@@ -731,28 +889,29 @@ export function mountInteractiveReader(
       if (nextBtn) nextBtn.disabled = local.page >= doc.numPages;
       if (next10Btn) next10Btn.disabled = local.page >= doc.numPages;
 
-      const pdfPage = await doc.getPage(local.page);
-      if (seq !== local.renderSeq) return;
-
-      const rotation = (pdfPage.rotate + currentRotation()) % 360;
-      const baseViewport = pdfPage.getViewport({ scale: 1, rotation });
-      const renderScale = Math.max(1.5, Math.min(2.4, (740 / baseViewport.width) * local.zoom));
-      const viewport = pdfPage.getViewport({ scale: renderScale, rotation });
-
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-
-      const displayWidth = Math.round(Math.min(920, 680 * local.zoom));
-      frame.style.maxWidth = `${displayWidth}px`;
-      frame.style.aspectRatio = `${viewport.width} / ${viewport.height}`;
-
-      const ctx = canvas.getContext("2d");
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      await pdfPage.render({ canvasContext: ctx, viewport }).promise;
-      if (seq !== local.renderSeq) return;
-
-      local.pdfStatus = "ready";
-      if (statusBox) statusBox.style.display = "none";
+      const [pdfPage, words] = await Promise.all([
+        doc.getPage(local.page), calibrated() ? pageWords(doc, local.page) : []
+      ]);
+      if (seq !== local.renderSeq || !container.isConnected) return;
+      const links = await verseLinks(doc,local.page,words,pageRange);
+      if (seq !== local.renderSeq || !container.isConnected) return;
+      local.words = words;
+      local.links = links;
+      const base = pdfPage.getViewport({scale:1});
+      local.pageRatio = base.width/base.height;
+      layoutPage();
+      const width = window.innerWidth < 700 ? 1580 : 2000;
+      const scale = Math.min(width/base.width, Math.sqrt(4200000/(base.width*base.height)));
+      const viewport = pdfPage.getViewport({scale});
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      renderTask = pdfPage.render({canvasContext:canvas.getContext("2d"), viewport});
+      await renderTask.promise;
+      if (seq !== local.renderSeq || !container.isConnected) return;
+      renderTask = null;
+      pdfPage.cleanup();
+      cached = canvas;
+      ready();
     } catch (err) {
       if (seq !== local.renderSeq) return;
       local.pdfStatus = "error";
@@ -765,6 +924,21 @@ export function mountInteractiveReader(
   }
 
   function render() {
+    if (!container.isConnected) return;
+    const key = local.bookId + ":" + local.page;
+    const stage = $(".book-stage-outer");
+    if (key !== previousKey) {
+      cached = null;
+      local.words = [];
+      local.links.clear();
+      previousScroll = [0,0];
+      previousKey = key;
+      if (!calibrated() && maskTools.includes(local.tool)) {
+        local.panel = "";
+        local.tool = "pan";
+      }
+    } else if (stage) previousScroll = [stage.scrollLeft,stage.scrollTop];
+    const optionsOpen = $(".reader-options")?.open;
     const state = getState();
     const book = currentBook();
     const pageData = getPageAnnotations(studentId, local.bookId, local.page);
@@ -778,13 +952,17 @@ export function mountInteractiveReader(
       ? !Boolean(state.activeSession?.hidePins)
       : !local.hidePins;
 
-    const showAyatBlurTools = editable && (mode === "tahfidz" || local.bookId === "book_quran");
+    const showAyatBlurTools = !followTeacherMode && (editable || calibrated());
     const isOpaqueBlurView = followTeacherMode || !editable || local.studentBlurPreview;
-    const blurredCount = blurRegions.filter((r) => r.blurred).length;
+
 
     const selectedPin = pins.find((p) => p.id === local.selectedPinId) || null;
     const selectedPinIndex = selectedPin ? pins.findIndex((p) => p.id === selectedPin.id) + 1 : 0;
 
+    const {firstSurah, firstAyah, lastSurah, lastAyah} = pageRange(local.page);
+    const pageTitle = calibrated() && !localDoc
+      ? `${getSurahByNum(firstSurah).name} ${firstAyah}–${firstSurah===lastSurah ? "" : getSurahByNum(lastSurah).name+" "}${lastAyah}`
+      : book.title;
     const bookOptions = state.books
       .map((b) => `<option value="${esc(b.id)}" ${b.id === local.bookId ? "selected" : ""}>${esc(b.title)}</option>`)
       .join("");
@@ -801,7 +979,8 @@ export function mountInteractiveReader(
     container.innerHTML = `
       ${
         !followTeacherMode
-          ? `<!-- Row 1: Book, Calibrated Jump, Page Nav, Rotate, Zoom & Search -->
+          ? `<details class="reader-options" ${optionsOpen ? "open" : ""}>
+             <summary>${icon("bookOpen")}<strong>${esc(pageTitle)}</strong><span>Atur buku ${icon("sliders")}</span></summary>
              <div class="reader-toolbar">
                <div class="row" style="gap:8px;">
                  ${
@@ -840,34 +1019,21 @@ export function mountInteractiveReader(
                             </select>`
                  }
 
-                 <div class="tool-group" title="Navigasi Halaman PDF">
-                   <button type="button" class="tool-btn" id="reader-prev10" ${local.page <= 1 ? "disabled" : ""}>«</button>
-                   <button type="button" class="tool-btn" id="reader-prev-page" ${local.page <= 1 ? "disabled" : ""}>${icon("chevronLeft")}</button>
-                   <div class="row" style="gap:4px; padding:0 4px; flex-wrap:nowrap;">
-                     <span style="font-size:12px; color:var(--text-muted);">PDF</span>
-                     <input type="number" id="reader-page-input" min="1" max="${local.totalPages || 999}" value="${local.page}" style="width:52px; padding:3px 5px; border:1px solid var(--border-strong); border-radius:6px; text-align:center; font-weight:700; font-size:12px;" />
-                     <span id="reader-total-pages" style="font-size:12px; font-weight:700; color:var(--text-secondary);">${local.totalPages ? `/ ${local.totalPages}` : "/ ..."}</span>
-                   </div>
-                   <button type="button" class="tool-btn" id="reader-next-page" ${local.totalPages && local.page >= local.totalPages ? "disabled" : ""}>${icon("chevronRight")}</button>
-                   <button type="button" class="tool-btn" id="reader-next10" ${local.totalPages && local.page >= local.totalPages ? "disabled" : ""}>»</button>
+                 <div class="tool-group">
+                   <button class="tool-btn" id="reader-prev10">−10 hal.</button>
+                   <button class="tool-btn" id="reader-next10">+10 hal.</button>
                  </div>
-
                  <div class="tool-group" title="Putar PDF">
                    <button type="button" class="tool-btn" id="reader-rot-ccw">${icon("rotateCcw")}</button>
                    <span id="reader-rot-badge" style="font-size:11.5px; font-weight:700; padding:0 4px;">${rot}°</span>
                    <button type="button" class="tool-btn" id="reader-rot-cw">${icon("rotateCw")}</button>
                  </div>
 
-                 <div class="tool-group" title="Zoom">
-                   <button type="button" class="tool-btn" id="reader-zoom-out">${icon("zoomOut")}</button>
-                   <span style="font-size:11.5px; font-weight:700; padding:0 4px;">${Math.round(local.zoom * 100)}%</span>
-                   <button type="button" class="tool-btn" id="reader-zoom-in">${icon("zoomIn")}</button>
-                 </div>
                </div>
 
                <div class="row" style="gap:8px;">
                  <form id="reader-search-form" class="row" style="gap:4px; flex-wrap:nowrap;">
-                   <input type="text" id="reader-search-input" class="input" value="${esc(local.searchQuery)}" placeholder="Cari hal / teks PDF..." style="width:155px; padding:5px 9px; font-size:12.5px;" />
+                   <input type="text" id="reader-search-input" class="input" value="${esc(local.searchQuery)}" placeholder="${calibrated() ? "Hal. atau 2:255" : "Halaman / teks"}" style="width:155px; padding:5px 9px; font-size:12.5px;" />
                    <button type="submit" class="btn btn-secondary btn-sm">${icon("search")}</button>
                  </form>
                  <label class="btn btn-ghost btn-sm" style="cursor:pointer; border:1px solid var(--border);">
@@ -877,35 +1043,9 @@ export function mountInteractiveReader(
                </div>
              </div>
 
-             <!-- Row 2: Annotation Tools, Pin Hide/Show & Annotated Pages -->
-             <div class="reader-toolbar" style="padding:9px 14px; background:var(--surface-subtle);">
-               <div class="row" style="gap:8px;">
-                 ${
-                   editable
-                     ? `<div class="tool-group" style="background:#fff;">
-                          <button type="button" class="tool-btn ${local.tool === "pin" ? "active" : ""}" data-tool="pin">${icon("pin")} Pin Koreksi</button>
-                          ${
-                            showAyatBlurTools
-                              ? `<button type="button" class="tool-btn ${local.tool === "blur" ? "active" : ""}" data-tool="blur">${icon("eyeOff")} Blok Blur Ayat</button>`
-                              : ""
-                          }
-                          <button type="button" class="tool-btn ${local.tool === "pen" ? "active" : ""}" data-tool="pen">${icon("pen")} Pena</button>
-                          <button type="button" class="tool-btn ${local.tool === "highlighter" ? "active" : ""}" data-tool="highlighter">${icon("highlighter")} Stabilo</button>
-                        </div>
-                        <div class="row" style="gap:5px;">
-                          <button type="button" class="color-swatch ${local.color === "#dc2626" ? "active" : ""}" data-color="#dc2626" style="background:#dc2626;" title="Merah (Lahn Jali)"></button>
-                          <button type="button" class="color-swatch ${local.color === "#d97706" ? "active" : ""}" data-color="#d97706" style="background:#d97706;" title="Oranye (Lahn Khafi)"></button>
-                          <button type="button" class="color-swatch ${local.color === "#2563eb" ? "active" : ""}" data-color="#2563eb" style="background:#2563eb;" title="Biru (Lazim / Tahfidz)"></button>
-                        </div>
-                        <button type="button" class="btn btn-ghost btn-sm" id="reader-undo-stroke" ${strokes.length === 0 ? "disabled" : ""}>${icon("undo")} Undo</button>`
-                     : `<span class="badge badge-primary">${icon("bookOpen")} Mode Review PDF</span>`
-                 }
-
-                 <!-- Hide / Show Pins Toggle -->
-                 <button type="button" class="btn ${local.hidePins ? "btn-gold" : "btn-secondary"} btn-sm" id="reader-toggle-pins" title="Sembunyikan atau tampilkan seluruh pin pada halaman PDF">
-                   ${local.hidePins ? `${icon("eye")} Tampilkan Pin (${pins.length})` : `${icon("eyeOff")} Sembunyikan Pin`}
-                 </button>
-
+             <div class="reader-toolbar">
+               <div class="row">
+                 ${!editable ? `<button class="btn btn-secondary" id="reader-toggle-pins">${local.hidePins ? "Tampilkan pin" : "Sembunyikan pin"}</button>` : ""}
                  ${
                    !editable && mode === "tahfidz"
                      ? `<div class="tool-group" style="background:#fff;" title="Latihan Mandiri Tutup Halaman">
@@ -932,61 +1072,20 @@ export function mountInteractiveReader(
                          .join("")
                  }
                </div>
-             </div>`
-          : `<!-- Pure Student Follow-Teacher Header Strip -->
-             <div class="reader-toolbar" style="background:var(--surface-mint); border-color:#b7dfd1;">
-               <div class="row" style="gap:8px;">
-                 <span class="badge badge-success">● Mengikuti Layar Guru</span>
-                 <strong>${esc(book.title)}</strong>
-                 <span class="badge badge-neutral">PDF Hal. ${local.page}</span>
-                 ${
-                   local.bookId === "book_quran"
-                     ? `<span class="badge badge-gold">QS. ${esc(getSurahForPdfPage(local.page).name)}</span>`
-                     : ""
-                 }
-               </div>
-               <div class="row" style="gap:8px;">
-                 ${
-                   blurredCount > 0
-                     ? `<span class="badge badge-gold">${icon("eyeOff")} ${blurredCount} Blok Ayat Diblur Guru (Mode Uji Hafalan)</span>`
-                     : `<span style="font-size:12px; color:var(--text-secondary);">Tampilan disinkronkan langsung dari layar guru</span>`
-                 }
-               </div>
-             </div>`
-      }
-
-      ${
-        showAyatBlurTools
-          ? `<!-- Row 3: Mature Teacher-Controlled Per-Ayat / 15-Line Blur Bar -->
-             <div class="reader-toolbar" style="padding:9px 14px; background:var(--surface-gold); border-color:#e6d4a5;">
-               <div class="row" style="gap:7px;">
-                 <span class="badge badge-gold">${icon("eyeOff")} Kendali Blur Ayat Tahfidz (Guru)</span>
-                 <button type="button" class="btn btn-secondary btn-sm" id="btn-blur-15lines" title="Pasang tirai blur otomatis per baris pada 15 baris Mushaf">
-                   🧱 Tirai 15 Baris Mushaf
-                 </button>
-                 <button type="button" class="btn btn-soft btn-sm" id="btn-blur-reveal-next" ${blurredCount === 0 ? "disabled" : ""} title="Buka 1 baris/blok blur berikutnya sebagai pancingan (talqin)">
-                   ${icon("eye")} Buka Pancingan Berikutnya
-                 </button>
-                 <button type="button" class="btn btn-ghost btn-sm" id="btn-blur-all" ${blurRegions.length === 0 ? "disabled" : ""}>Tutup Semua</button>
-                 <button type="button" class="btn btn-ghost btn-sm" id="btn-unblur-all" ${blurRegions.length === 0 ? "disabled" : ""}>Buka Semua</button>
-                 <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-blur" style="color:var(--jali);" ${blurRegions.length === 0 ? "disabled" : ""}>Hapus Tirai</button>
-               </div>
-               <div class="row" style="gap:8px;">
-                 <span style="font-size:12px; color:#6b4e16;">${blurredCount}/${blurRegions.length} tertutup</span>
-                 <button type="button" class="btn ${local.studentBlurPreview ? "btn-gold" : "btn-secondary"} btn-sm" id="btn-toggle-student-preview" title="Lihat persis seperti yang dilihat siswa (blur pekat vs mode intip guru)">
-                   ${local.studentBlurPreview ? "👁️ Kembali ke Mode Intip Guru" : "👁️ Pratinjau Layar Siswa"}
-                 </button>
-               </div>
-             </div>`
-          : ""
+             </div>
+             </details>`
+          : `<div class="follow-title">${icon("radio")} ${esc(book.title)} · Mengikuti guru</div>`
       }
 
       <div id="pdf-search-results-slot"></div>
 
-      <div class="${followTeacherMode ? "" : "reader-layout"}">
-        <div>
+      <div class="${followTeacherMode ? "follow-layout" : "reader-layout"}">
+        <div class="reader-column">
+          ${readerHeader(local,followTeacherMode)}
+          <div class="reader-view">
           <div class="book-stage-outer">
             <div class="book-page-frame" id="book-page-frame">
+              <div class="reader-paper">
               <canvas id="pdf-real-canvas" class="pdf-canvas-layer active ${selfMaskClass}"></canvas>
               <div id="pdf-loading-overlay" class="pdf-loading-overlay">
                 <div>Memuat buku PDF sumber...</div>
@@ -1009,14 +1108,15 @@ export function mountInteractiveReader(
                 <div id="live-blur-draft" class="blur-draft-rect" style="display:none;"></div>
               </div>
 
+              <div id="word-layer" class="blur-regions-layer"></div>
               <svg id="draw-svg-layer" class="draw-svg-layer" viewBox="0 0 100 100" preserveAspectRatio="none">
-                ${strokesToSvgMarkup(strokes)}
+                <g id="saved-strokes">${strokesToSvgMarkup(strokes)}</g>
                 <path id="live-stroke-path" fill="none" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
 
               <div id="interaction-layer" class="interaction-layer mode-${local.tool}">
                 ${
-                  editable
+                  editable && local.tool === "blur"
                     ? blurRegions
                         .map(
                           (reg) => `
@@ -1057,7 +1157,10 @@ export function mountInteractiveReader(
                     : ""
                 }
               </div>
+              </div>
             </div>
+          </div>
+          ${!followTeacherMode && showAyatBlurTools ? readerDock(local,editable,showAyatBlurTools,strokes,pins,blurRegions) : ""}
           </div>
 
           ${
@@ -1065,7 +1168,7 @@ export function mountInteractiveReader(
               ? (() => {
                   const errs = getPinErrors(selectedPin);
                   return `
-                    <div class="card" style="margin-top:12px; border:1.5px solid var(--primary); background:#fff;">
+                    <div class="card pin-detail" style="margin-top:12px; border:1.5px solid var(--primary); background:#fff;">
                       <div class="card-body" style="padding:14px 16px;">
                         <div class="row-between" style="margin-bottom:8px;">
                           <div class="row" style="gap:6px;">
@@ -1114,22 +1217,9 @@ export function mountInteractiveReader(
               : ""
           }
 
-          <div style="margin-top:8px; font-size:12px; color:var(--text-muted); display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;">
-            <span>
-              ${
-                followTeacherMode
-                  ? "📖 Layar ini mengikuti secara otomatis halaman & blur ayat yang dikendalikan guru."
-                  : editable
-                    ? local.tool === "blur"
-                      ? "🧊 Tahan & tarik kotak pada ayat yang ingin diblur untuk siswa, atau klik tirai baris untuk buka/tutup. Guru tetap bisa melihat ayat (Mode Intip)."
-                      : local.tool === "pin"
-                        ? "💡 Klik halaman untuk buat Pin cepat • Tap pin untuk Edit/Rekam Suara • Seret pin untuk menggeser posisi."
-                        : "✏️ Tahan & geser pada halaman PDF untuk mencoret / menstabilo."
-                    : "👆 Klik langsung nomor pin di atas halaman PDF untuk membaca koreksi & memutar rekaman suara guru."
-              }
-            </span>
-            <span>Sumber: <strong>${esc(book.fileName)}</strong> • Pin: <strong>${pins.length}</strong>${blurRegions.length ? ` • Blur: <strong>${blurredCount}/${blurRegions.length}</strong>` : ""}</span>
-          </div>
+          <div class="reader-hint">${followTeacherMode ? "Halaman dan tirai mengikuti guru." :
+            editable ? "Geser untuk membaca. Ketuk pin untuk mengedit, tahan dan geser untuk memindahkannya." :
+            "Ketuk pin untuk membaca koreksi dan mendengar contoh guru."}</div>
         </div>
 
         ${
@@ -1141,8 +1231,8 @@ export function mountInteractiveReader(
                      <div class="card-subtitle">${pins.length} pin • ${pins.reduce((acc, p) => acc + getPinErrors(p).length, 0)} total kesalahan</div>
                    </div>
                    ${
-                     editable && strokes.length > 0
-                       ? `<button type="button" class="btn btn-ghost btn-sm" id="reader-clear-strokes" style="color:var(--jali);">Hapus Coretan</button>`
+                     editable
+                       ? `<button type="button" class="btn btn-ghost btn-sm" id="reader-clear-strokes" ${strokes.length ? "" : "hidden"} style="color:var(--jali);">Hapus Coretan</button>`
                        : ""
                    }
                  </div>
@@ -1208,9 +1298,37 @@ export function mountInteractiveReader(
       </div>
     `;
 
+    local.dockObserver?.disconnect();
+    const dock = $(".reader-dock");
+    if (dock) {
+      local.dockObserver = new ResizeObserver(() => {
+        container.style.setProperty("--dock", (dock.offsetHeight+20)+"px");
+      });
+      local.dockObserver.observe(dock);
+    }
+    container.classList.toggle("tools-collapsed", local.collapsed);
+    container.classList.toggle("has-tools", !!$(".reader-dock"));
+    const full = $("#reader-full");
+    if (fullReader === container) {
+      full.setAttribute("aria-label","Keluar dari layar penuh");
+      full.title = "Keluar dari layar penuh";
+    }
+    full.onclick = () => setFullScreen(container, fullReader !== container);
+    // Pada layar sentuh, klik berikutnya setelah drag bisa dibatalkan browser.
+    full.addEventListener("touchend", e => {
+      if (!e.cancelable || e.touches.length) return;
+      const t = e.changedTouches[0];
+      if (!full.contains(document.elementFromPoint(t.clientX,t.clientY))) return;
+      e.preventDefault();
+      full.click();
+    }, {passive:false});
+    layoutPage();
+
     // ----- Bind Toolbar Navigation (when not in followTeacherMode) -----
     container.querySelector("#reader-book-select")?.addEventListener("change", (e) => {
       local.bookId = e.target.value;
+      localDoc?.destroy().catch(err => console.warn(err));
+      localDoc = null;
       local.page = isIqroBook(local.bookId)
         ? getCalibratedBookPdfPage(local.bookId, 5, 1)
         : isUmmiBook(local.bookId)
@@ -1261,16 +1379,9 @@ export function mountInteractiveReader(
 
     container.querySelector("#reader-rot-ccw")?.addEventListener("click", () => setRotation(-90));
     container.querySelector("#reader-rot-cw")?.addEventListener("click", () => setRotation(90));
-    container.querySelector("#reader-zoom-out")?.addEventListener("click", () => {
-      local.zoom = Math.max(0.7, Number((local.zoom - 0.15).toFixed(2)));
-      readerPrefs.zoom = local.zoom;
-      render();
-    });
-    container.querySelector("#reader-zoom-in")?.addEventListener("click", () => {
-      local.zoom = Math.min(1.5, Number((local.zoom + 0.15).toFixed(2)));
-      readerPrefs.zoom = local.zoom;
-      render();
-    });
+    $("#reader-zoom-out").onclick = () => zoomTo(local.zoom-0.25);
+    $("#reader-zoom-in").onclick = () => zoomTo(local.zoom+0.25);
+    $("#reader-fit").onclick = () => zoomTo(1);
 
     container.querySelector("#reader-search-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -1290,7 +1401,10 @@ export function mountInteractiveReader(
         const pdfjsLib = await ensurePdfJs();
         const arrayBuf = await file.arrayBuffer();
         const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuf }).promise;
-        loadedPdfDocs.set(local.bookId, pdfDoc);
+        localDoc?.destroy().catch(err => console.warn(err));
+        localDoc = pdfDoc;
+        local.practice.clear();
+        previousKey = "";
         local.page = 1;
         local.totalPages = pdfDoc.numPages;
         showToast(`PDF "${file.name}" dimuat (${pdfDoc.numPages} halaman).`);
@@ -1323,84 +1437,80 @@ export function mountInteractiveReader(
       });
     });
 
-    // Drawing & Blur Tools
-    container.querySelectorAll("[data-tool]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        local.tool = btn.dataset.tool;
-        readerPrefs.tool = local.tool;
-        render();
-      });
-    });
-    container.querySelectorAll("[data-color]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        local.color = btn.dataset.color;
-        readerPrefs.color = local.color;
-        render();
-      });
-    });
-    container.querySelector("#reader-undo-stroke")?.addEventListener("click", () => {
-      persistPageData((p) => p.strokes.pop());
+    // Alat mengambang. Geser tetap tersedia saat halaman diperbesar.
+    function useTool(tool) {
+      local.tool = tool;
+      if (editable) readerPrefs.tool = tool;
+      local.panel = maskTools.includes(tool) ? "mask" : "";
+      local.collapsed = false;
+      render();
+    }
+    container.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => useTool(b.dataset.tool));
+    container.querySelectorAll("[data-open]").forEach(b => b.onclick = () => {
+      const key = b.dataset.open;
+      if (key === "mask" && !maskTools.includes(local.tool)) {
+        useTool(local.words.length ? "ayah" : editable ? "blur" : "ayah");
+        return;
+      }
+      local.panel = local.panel === key ? "" : key;
       render();
     });
-    container.querySelector("#reader-clear-strokes")?.addEventListener("click", () => {
-      persistPageData((p) => {
-        p.strokes = [];
-      });
-      render();
-      showToast("Semua coretan dihapus.");
+    $("#reader-hide-tools")?.addEventListener("click", () => {
+      local.collapsed = true;
+      container.classList.add("tools-collapsed");
+    });
+    $("#reader-show-tools")?.addEventListener("click", () => {
+      local.collapsed = false;
+      container.classList.remove("tools-collapsed");
+    });
+    container.querySelectorAll("[data-color]").forEach(b => b.onclick = () => {
+      readerPrefs.color = local.color = b.dataset.color;
+      useTool(["pen","dot","highlighter"].includes(local.tool) ? local.tool : "pen");
+    });
+    function repaintInk() {
+      const ink = data().strokes || [];
+      $("#saved-strokes").innerHTML = strokesToSvgMarkup(ink);
+      $("#live-stroke-path").removeAttribute("d");
+      $("#reader-undo-stroke").disabled = !ink.length;
+      $("#reader-clear-strokes").hidden = !ink.length;
+    }
+    $("#reader-undo-stroke")?.addEventListener("click", () => {
+      persistPageData(p => p.strokes.pop());
+      repaintInk();
+    });
+    $("#reader-clear-strokes")?.addEventListener("click", () => {
+      if (!confirm("Hapus semua coretan di halaman ini?")) return;
+      persistPageData(p => { p.strokes = []; });
+      repaintInk();
     });
 
-    // ----- Teacher-Controlled Per-Ayat / 15-Line Blur Controls -----
-    container.querySelector("#btn-blur-15lines")?.addEventListener("click", () => {
-      persistPageData((p) => {
-        p.blurRegions = build15LineMushafCurtains();
-      });
-      render();
-      showToast("Tirai 15 baris Mushaf aktif! Klik baris mana saja untuk buka/tutup di layar siswa.");
-    });
-
-    container.querySelector("#btn-blur-reveal-next")?.addEventListener("click", () => {
-      let revealedLabel = "";
-      persistPageData((p) => {
-        const nextHidden = (p.blurRegions || []).find((r) => r.blurred);
-        if (nextHidden) {
-          nextHidden.blurred = false;
-          revealedLabel = nextHidden.label || "Blok Ayat";
-        }
-      });
-      render();
-      if (revealedLabel) showToast(`Pancingan dibuka: ${revealedLabel} kini terlihat di layar siswa.`);
-    });
-
-    container.querySelector("#btn-blur-all")?.addEventListener("click", () => {
-      persistPageData((p) => {
-        (p.blurRegions || []).forEach((r) => {
-          r.blurred = true;
+    function bulkMask(action) {
+      if (local.tool === "blur" && editable) {
+        persistPageData(p => {
+          if (action === "next") {
+            const r = p.blurRegions.find(r => r.blurred);
+            if (r) r.blurred = false;
+          } else p.blurRegions.forEach(r => r.blurred = action === "close");
         });
-      });
+        render();
+      } else if (local.words.length) {
+        if (action === "next") {
+          const w = local.words[hiddenWords()[0]];
+          if (w) selectWord(w,true);
+          else paintMasks("Semua kata sudah terbuka.");
+        } else applyMask(action === "close" ? local.words.map(w => w.index) : []);
+      }
+    }
+    $("#btn-blur-reveal-next")?.addEventListener("click", () => bulkMask("next"));
+    $("#btn-blur-all")?.addEventListener("click", () => bulkMask("close"));
+    $("#btn-unblur-all")?.addEventListener("click", () => bulkMask("open"));
+    $("#btn-clear-blur")?.addEventListener("click", () => {
+      if (!confirm("Hapus semua kotak manual di halaman ini?")) return;
+      persistPageData(p => { p.blurRegions = []; });
       render();
     });
-
-    container.querySelector("#btn-unblur-all")?.addEventListener("click", () => {
-      persistPageData((p) => {
-        (p.blurRegions || []).forEach((r) => {
-          r.blurred = false;
-        });
-      });
-      render();
-    });
-
-    container.querySelector("#btn-clear-blur")?.addEventListener("click", () => {
-      persistPageData((p) => {
-        p.blurRegions = [];
-      });
-      render();
-      showToast("Semua tirai blur ayat dihapus.");
-    });
-
-    container.querySelector("#btn-toggle-student-preview")?.addEventListener("click", () => {
-      local.studentBlurPreview = !local.studentBlurPreview;
-      readerPrefs.studentBlurPreview = local.studentBlurPreview;
+    $("#btn-toggle-student-preview")?.addEventListener("click", () => {
+      readerPrefs.studentBlurPreview = local.studentBlurPreview = !local.studentBlurPreview;
       render();
     });
 
@@ -1434,6 +1544,31 @@ export function mountInteractiveReader(
 
     // ----- Pin Drag-to-Reposition & Tap-to-Edit -----
     const interLayer = container.querySelector("#interaction-layer");
+    const viewport = $(".book-stage-outer");
+    // Pinch untuk memperbesar halaman tanpa ikut memperbesar menu.
+    let pinch = null;
+    const distance = ([a,b]) => Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+    viewport.addEventListener("touchstart", e => {
+      if (e.touches.length !== 2) return;
+      pinch = {initial:distance(e.touches), zoom:local.zoom};
+      local.isDrawing = false;
+      local.blurDragStart = null;
+      livePath.removeAttribute("d");
+      draftBlur.style.display = "none";
+    }, {passive:true});
+    viewport.addEventListener("touchmove", e => {
+      if (!pinch || e.touches.length !== 2) return;
+      if (e.cancelable) e.preventDefault();
+      const [a,b] = e.touches;
+      zoomTo(pinch.zoom*distance(e.touches)/Math.max(1,pinch.initial),
+        (a.clientX+b.clientX)/2,(a.clientY+b.clientY)/2);
+    }, {passive:false});
+    viewport.addEventListener("touchend", e => { if (!e.touches.length) pinch=null; }, {passive:true});
+    viewport.addEventListener("touchcancel", () => { pinch=null; }, {passive:true});
+    // Hindari klik sintetis pada isi dialog yang baru dibuka oleh pointerup.
+    if (editable) interLayer.addEventListener("touchend", e => {
+      if (e.cancelable && (e.target.closest("[data-pin-id]") || local.tool === "pin")) e.preventDefault();
+    }, {passive:false});
     const livePath = container.querySelector("#live-stroke-path");
     const draftBlur = container.querySelector("#live-blur-draft");
 
@@ -1441,7 +1576,7 @@ export function mountInteractiveReader(
       const rect = interLayer.getBoundingClientRect();
       const x = Math.min(100, Math.max(0, ((e.clientX - rect.left) / rect.width) * 100));
       const y = Math.min(100, Math.max(0, ((e.clientY - rect.top) / rect.height) * 100));
-      return { x, y };
+      return pagePoint(x,y,currentRotation());
     };
 
     container.querySelectorAll("[data-pin-id]").forEach((pinBtn) => {
@@ -1477,12 +1612,16 @@ export function mountInteractiveReader(
           }
         };
 
-        const onUp = () => {
+        const onUp = event => {
           pinBtn.removeEventListener("pointermove", onMove);
           pinBtn.removeEventListener("pointerup", onUp);
           pinBtn.removeEventListener("pointercancel", onUp);
           pinBtn.classList.remove("dragging");
 
+          if (event.type === "pointercancel") {
+            render();
+            return;
+          }
           if (dragged && lastRel) {
             persistPageData((p) => {
               const target = p.pins.find((x) => x.id === pinId);
@@ -1549,17 +1688,43 @@ export function mountInteractiveReader(
       });
     });
 
-    // Canvas pointer interaction (Add Pin / Drag Blur Block / Draw Pen-Highlighter)
-    if (editable && interLayer) {
-      interLayer.addEventListener("pointerdown", (e) => {
-        if (e.target.closest("[data-pin-id]") || e.target.closest(".blur-ctrl-strip")) return;
-        const pt = getRelCoords(e);
-
-        if (local.tool === "pin") {
-          openAddPinModal(pt.x, pt.y);
-          return;
+    // Tap hanya setelah jari diangkat. Scroll native membatalkan pointer.
+    if (!followTeacherMode && interLayer) {
+      let pointer = null;
+      let start = null;
+      const finishTap = pt => {
+        if (local.tool === "word" || local.tool === "ayah") {
+          const word = wordAt(local.words,pt);
+          if (word) selectWord(word);
+          else paintMasks("Ketuk tepat di atas kata.");
+        } else if (editable && local.tool === "pin") openAddPinModal(pt.x,pt.y);
+        else if (editable && local.tool === "dot") {
+          persistPageData(p => p.strokes.push({id:uid("str"),tool:"dot",color:local.color,points:[pt],ratio:local.pageRatio}));
+          repaintInk();
+        } else if (editable && local.tool === "eraser") {
+          const hit = [...data().strokes].reverse().find(st => st.points.some((p,i) => {
+            const a = st.points[i-1] || p;
+            const dx = p.x-a.x, dy = (p.y-a.y)/local.pageRatio;
+            const x = pt.x-a.x, y = (pt.y-a.y)/local.pageRatio;
+            const t = Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy || 1)));
+            return Math.hypot(x-dx*t,y-dy*t) < (st.tool==="highlighter" ? 3.5 : 2);
+          }));
+          if (hit) {
+            persistPageData(p => {p.strokes = p.strokes.filter(s => s !== hit);});
+            repaintInk();
+          }
         }
-
+      };
+      interLayer.addEventListener("pointerdown", (e) => {
+        if (e.target.closest("[data-pin-id],.blur-ctrl-strip") || local.pdfStatus !== "ready" ||
+            pointer !== null || !e.isPrimary || e.button !== 0) return;
+        if (local.tool === "pan" && e.pointerType !== "mouse") return;
+        const pt = getRelCoords(e);
+        pointer = e.pointerId;
+        interLayer.setPointerCapture(pointer);
+        const stage = $(".book-stage-outer");
+        start = {x:e.clientX,y:e.clientY,left:stage.scrollLeft,top:stage.scrollTop};
+        if (!editable) return;
         if (local.tool === "blur") {
           local.blurDragStart = pt;
           interLayer.setPointerCapture(e.pointerId);
@@ -1587,6 +1752,11 @@ export function mountInteractiveReader(
       });
 
       interLayer.addEventListener("pointermove", (e) => {
+        if (e.pointerId !== pointer) return;
+        if (local.tool === "pan") {
+          $(".book-stage-outer").scrollTo(start.left+start.x-e.clientX,start.top+start.y-e.clientY);
+          return;
+        }
         if (local.blurDragStart && draftBlur) {
           const cur = getRelCoords(e);
           const x = Math.min(local.blurDragStart.x, cur.x);
@@ -1605,16 +1775,23 @@ export function mountInteractiveReader(
         const last = local.activePoints[local.activePoints.length - 1];
         if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.35) {
           local.activePoints.push(pt);
-          if (livePath) {
-            const d = local.activePoints
-              .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
-              .join(" ");
-            livePath.setAttribute("d", d);
-          }
+          livePath.setAttribute("d", livePath.getAttribute("d")+` L ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`);
         }
       });
 
       const finishPointer = (e) => {
+        if (pointer !== e.pointerId) return;
+        pointer = null;
+        if (e.type === "pointercancel" || e.type === "lostpointercapture") {
+          local.blurDragStart = null;
+          local.isDrawing = false;
+          local.activePoints = [];
+          livePath.removeAttribute("d");
+          draftBlur.style.display = "none";
+          return;
+        }
+        if (pinch) return;
+        if (Math.hypot(e.clientX-start.x,e.clientY-start.y) < 9) finishTap(getRelCoords(e));
         if (local.blurDragStart) {
           const start = local.blurDragStart;
           local.blurDragStart = null;
@@ -1634,7 +1811,7 @@ export function mountInteractiveReader(
                 w: Number(w.toFixed(2)),
                 h: Number(h.toFixed(2)),
                 blurred: true,
-                label: `Blok Ayat ${count}`,
+                label: `Kotak ${count}`,
               });
             });
             render();
@@ -1660,11 +1837,12 @@ export function mountInteractiveReader(
           });
         }
         local.activePoints = [];
-        render();
+        repaintInk();
       };
 
       interLayer.addEventListener("pointerup", finishPointer);
       interLayer.addEventListener("pointercancel", finishPointer);
+      interLayer.addEventListener("lostpointercapture", finishPointer);
     }
 
     renderSearchPanel();
@@ -1675,9 +1853,20 @@ export function mountInteractiveReader(
 
   return {
     setContext(newBookId, newPage, newMode) {
-      if (newBookId) local.bookId = newBookId;
+      if (newBookId && newBookId !== local.bookId) {
+        local.bookId = newBookId;
+        localDoc = null;
+        local.totalPages = currentBook().pageCount;
+      }
       if (newPage) local.page = newPage;
       if (newMode) mode = newMode;
+      if (editable) {
+        updateStateQuiet(s => {
+          if (s.activeSession?.id !== sessionId) return;
+          Object.assign(s.activeSession,{liveViewPage: local.page,liveViewBookId: local.bookId,liveViewMode: mode});
+        });
+        onContextChange?.({bookId:local.bookId,page:local.page});
+      }
       render();
     },
     refresh() {

@@ -20,6 +20,8 @@ import { categoryMeta, esc, gradeBadge, modeBadge, openImageLightbox } from "../
 let selectedChildId = null;
 let parentPdfCtx = null;
 
+import { renderPerformance } from "./tajwid.js";
+
 export function renderParentView(container, route) {
   const me = getCurrentUser();
   if (!me) return;
@@ -66,6 +68,7 @@ export function renderParentView(container, route) {
   });
 
   const body = container.querySelector("#parent-route-body");
+  if (route === "performance") return renderPerformance(container, children);
   if (route === "pdf") {
     renderParentPdfViewer(body, child);
   } else if (route === "reports") {

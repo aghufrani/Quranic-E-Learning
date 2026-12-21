@@ -112,6 +112,15 @@ export function mountVoiceRecorder(
   let selectedDeviceId = "";
 
   const recorder = new VoiceRecorder();
+  // Termasuk dialog yang ditutup dengan tombol X atau sentuhan di luar panel.
+  const watch = new MutationObserver(() => {
+    if (!container.isConnected) dispose();
+  });
+  function dispose() {
+    watch.disconnect();
+    clearInterval(timerId);
+    recorder.cleanup();
+  }
   let timerId = null;
   let elapsed = 0;
 
@@ -238,6 +247,8 @@ export function mountVoiceRecorder(
           },
         });
         await refreshDevices();
+        if (!container.isConnected) return dispose();
+        watch.observe(document.body, {childList:true,subtree:true});
         elapsed = 0;
         timerId = setInterval(() => {
           elapsed += 1;
@@ -253,6 +264,7 @@ export function mountVoiceRecorder(
     });
 
     container.querySelector('[data-act="stop-rec"]')?.addEventListener("click", async () => {
+      watch.disconnect();
       clearInterval(timerId);
       const res = await recorder.stop({ targetSampleRate: sampleRate });
       await refreshDevices();
@@ -297,10 +309,7 @@ export function mountVoiceRecorder(
   render();
   refreshDevices();
 
-  return () => {
-    clearInterval(timerId);
-    recorder.cleanup();
-  };
+  return dispose;
 }
 
 // Compresses an uploaded/pasted image file or video frame to a lightweight JPEG (~50-120 KB)
