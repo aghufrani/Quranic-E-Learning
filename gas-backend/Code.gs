@@ -288,6 +288,14 @@ function doGet(e) {
       return jsonOut_({ ok: true, books: list });
     }
 
+    if (action === "getStudentBookAccess") {
+      requireAuth_(e.parameter.token);
+      var storedBookAccess = PropertiesService.getScriptProperties().getProperty("student-book-access") || "{}";
+      var bookAccess = {};
+      try { bookAccess = JSON.parse(storedBookAccess) || {}; } catch (bookAccessError) { bookAccess = {}; }
+      return jsonOut_({ ok:true, access:bookAccess });
+    }
+
     if (action === "getUsers" || action === "getSessions" || action === "getSchedules") {
       var actor = requireAuth_(e.parameter.token);
       var table = userTable_();
@@ -382,6 +390,24 @@ function doPost(e) {
       return jsonOut_({ ok: true });
     }
     var actor = requireAuth_(body.token);
+
+    if (action === "setStudentBookAccess") {
+      if (actor.role !== "admin") throw new Error("FORBIDDEN");
+      var accessBookId = String(body.bookId || "");
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(accessBookId) || typeof body.available !== "boolean") throw new Error("Pengaturan buku tidak valid.");
+      var accessLock = LockService.getScriptLock();
+      accessLock.waitLock(5000);
+      try {
+        var accessProperties = PropertiesService.getScriptProperties();
+        var currentAccess = {};
+        try { currentAccess = JSON.parse(accessProperties.getProperty("student-book-access") || "{}") || {}; } catch (accessParseError) { currentAccess = {}; }
+        currentAccess[accessBookId] = body.available;
+        accessProperties.setProperty("student-book-access", JSON.stringify(currentAccess));
+        return jsonOut_({ ok:true, bookId:accessBookId, available:body.available });
+      } finally {
+        accessLock.releaseLock();
+      }
+    }
 
     if (action === "saveAnnotation") {
       if (actor.role !== "guru" && actor.role !== "admin") throw new Error("FORBIDDEN");

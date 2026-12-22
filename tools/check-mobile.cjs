@@ -36,6 +36,8 @@ async function run(browser) {
     await ready();
   };
   await p.goto(base);
+  assert.equal(await p.locator(".login-reference-list li").count(),7,"Daftar login mencantumkan semua rujukan yang digunakan");
+  assert.equal(await p.getByText(/Materi UMMI Jilid/).count(),0,"UMMI tidak ditampilkan pada daftar rujukan login");
   await p.evaluate(async () => {
     const {updateState} = await import("/js/store.js");
     updateState(st => {
@@ -49,6 +51,35 @@ async function run(browser) {
       st.currentUserId="u_guru_1"; st.activeRoute="dashboard";
     });
   });
+  const originalGasUrl = (await state()).gasUrl;
+  await p.evaluate(async () => {
+    const {updateState} = await import("/js/store.js");
+    updateState(st => { st.gasUrl=""; });
+  });
+  await setRole(p,"admin","books");
+  assert.equal(await p.locator('[data-book-access="book_makhraj"]:checked').count(),1);
+  assert.equal(await p.locator('[data-book-access="book_tajwid"]:checked').count(),1);
+  assert.equal(await p.locator('[data-book-access="book_ummi_3"]:checked').count(),0,"UMMI nonaktif secara default");
+  await p.locator('[data-book-access="book_ummi_3"]').check();
+  assert.equal((await state()).studentBookAccess.book_ummi_3,true,"Admin dapat membuka akses UMMI");
+  await p.locator('[data-book-access="book_ummi_3"]').uncheck();
+  assert.equal((await state()).studentBookAccess.book_ummi_3,false,"Admin dapat menyembunyikan kembali UMMI");
+  await role("siswa");
+  await p.getByText("Makhraj.pdf").waitFor();
+  await p.getByText("Tajwid.pdf").waitFor();
+  assert.equal(await p.getByText(/Materi UMMI Jilid/).count(),0,"Siswa hanya melihat buku aktif");
+  await p.locator('[data-open-available-book="book_makhraj"]').click();
+  await ready();
+  assert.equal(await p.locator("#book-page-frame").count(),1,"PDF Makhraj dapat dibuka siswa");
+  await role("siswa");
+  await p.locator('[data-open-available-book="book_tajwid"]').click();
+  await ready();
+  assert.equal(await p.locator("#book-page-frame").count(),1,"PDF Tajwid dapat dibuka siswa");
+  await p.evaluate(async originalGasUrl => {
+    const {updateState} = await import("/js/store.js");
+    updateState(st => { st.gasUrl=originalGasUrl; });
+  },originalGasUrl);
+  await role("guru");
   for (const width of [320,390,768,1280]) {
     await p.setViewportSize({width,height:820});
     await checkWidth();
@@ -131,6 +162,9 @@ async function run(browser) {
   await tap("#reader-full");
   await tap("#btn-sync-end-from-pdf");
   await tap("#btn-step4-lock-next");
+  await student.getByText("Ringkasan Bab 1").waitFor();
+  await student.getByText("Catatan Tajwid Sederhana nan Praktis").waitFor();
+  await checkWidth();
   await p.locator("[data-rating]").first().selectOption("paham");
   await p.fill(".tj textarea","Latihan lisan");
   await tap("[data-eval]");
@@ -159,7 +193,7 @@ async function run(browser) {
   await tap("form button");
   assert.equal((await state()).tajwidProgress.u_siswa_1.chapterQuizzes.bab_1.attempts,1);
   assert.deepEqual(errors,[]);
-  console.log("Lulus: empat peran, anotasi, layar penuh, tirai, kelas dua tab, sesi, laporan, dan ulangan.");
+  console.log("Lulus: akses katalog buku, rujukan login, sesi Tajwid, anotasi, layar penuh, laporan, dan empat peran.");
 }
 
 (async () => {

@@ -5,11 +5,13 @@ import {
   getAnnotatedPagesForBook,
   getAnnotationKey,
   getBookById,
+  getBooksAvailableToStudents,
   getCurrentUser,
   getPageAnnotations,
   getPinErrors,
   getPinSeverity,
   getState,
+  isBookAvailableToStudents,
   uid,
   updateStateQuiet,
   updateStateRemote,
@@ -977,7 +979,11 @@ export function mountInteractiveReader(
     const pageTitle = calibrated() && !localDoc
       ? `${getSurahByNum(firstSurah).name} ${firstAyah}–${firstSurah===lastSurah ? "" : getSurahByNum(lastSurah).name+" "}${lastAyah}`
       : book.title;
-    const bookOptions = state.books
+    const viewer = getCurrentUser();
+    const visibleBookCatalog = viewer?.role === "siswa" || viewer?.role === "wali"
+      ? getBooksAvailableToStudents()
+      : state.books;
+    const bookOptions = visibleBookCatalog
       .map((b) => `<option value="${esc(b.id)}" ${b.id === local.bookId ? "selected" : ""}>${esc(b.title)}</option>`)
       .join("");
 
@@ -1344,6 +1350,12 @@ export function mountInteractiveReader(
 
     // ----- Bind Toolbar Navigation (when not in followTeacherMode) -----
     container.querySelector("#reader-book-select")?.addEventListener("change", (e) => {
+      const viewerRole = getCurrentUser()?.role;
+      if ((viewerRole === "siswa" || viewerRole === "wali") && !isBookAvailableToStudents(e.target.value)) {
+        e.target.value = local.bookId;
+        showToast("Buku ini belum tersedia untuk siswa.");
+        return;
+      }
       local.bookId = e.target.value;
       localDoc?.destroy().catch(err => console.warn(err));
       localDoc = null;

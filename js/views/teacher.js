@@ -22,8 +22,10 @@ import {
   getStudentTajwidProgress,
   getStudentsForTeacher,
   getUserById,
+  getBooksAvailableToStudents,
   GRADE_OPTIONS,
   isGradePassing,
+  isBookAvailableToStudents,
   STEP_META,
   selectedModulesFor,
   encodeSessionMode,
@@ -160,19 +162,30 @@ function startSessionForStudent(teacher, student) {
     return;
   }
 
-  const prevTahsin = getPreviousModuleProgress(student.id, "tahsin");
-  const prevTahfidz = getPreviousModuleProgress(student.id, "tahfidz");
+  const studentBooks = getBooksAvailableToStudents();
+  const tahsinBooks = studentBooks.filter((book) => book.category === "tahsin" || book.category === "both");
+  const quranAvailable = studentBooks.some((book) => book.id === "book_quran");
+  const tajwidBookAvailable = studentBooks.some((book) => book.category === "tajwid");
+  if (!tahsinBooks.length && !quranAvailable && !tajwidBookAvailable) {
+    showToast("Admin belum membuka buku ajar untuk siswa ini.");
+    return;
+  }
 
-  const tahsinBook = prevTahsin ? prevTahsin.bookId : student.progress?.tahsin?.bookId || "book_ummi_3";
-  const tahsinJilid = prevTahsin?.jilid || student.progress?.tahsin?.jilid || 1;
+  const previousTahsin = getPreviousModuleProgress(student.id, "tahsin");
+  const previousTahfidz = getPreviousModuleProgress(student.id, "tahfidz");
+  const prevTahsin = previousTahsin && isBookAvailableToStudents(previousTahsin.bookId) ? previousTahsin : null;
+  const prevTahfidz = previousTahfidz && isBookAvailableToStudents(previousTahfidz.bookId) ? previousTahfidz : null;
+  const savedTahsin = student.progress?.tahsin;
+  const savedTahsinBookAvailable = savedTahsin?.bookId && isBookAvailableToStudents(savedTahsin.bookId);
+  const tahsinBook = prevTahsin?.bookId || (savedTahsinBookAvailable ? savedTahsin.bookId : tahsinBooks[0]?.id || "book_quran");
+  const tahsinJilid = prevTahsin?.jilid || (savedTahsinBookAvailable ? savedTahsin?.jilid : 1) || 1;
   const defaultTahsinBookPage = isIqroBook(tahsinBook) ? getIqroJilidInfo(tahsinJilid).firstBookPage : 1;
-  const tahsinBookPage =
-    prevTahsin?.suggestedBookPage || student.progress?.tahsin?.bookPage || defaultTahsinBookPage;
+  const tahsinBookPage = prevTahsin?.suggestedBookPage || (savedTahsinBookAvailable ? savedTahsin?.bookPage : 0) || defaultTahsinBookPage;
   const tahsinPage = prevTahsin
     ? prevTahsin.suggestedPage
     : isIqroBook(tahsinBook) || isUmmiBook(tahsinBook)
       ? getCalibratedBookPdfPage(tahsinBook, tahsinBookPage, tahsinJilid)
-      : student.progress?.tahsin?.page || 1;
+      : savedTahsinBookAvailable && savedTahsin?.bookId === tahsinBook ? savedTahsin?.page || 1 : 1;
   const tahsinSurah = prevTahsin?.suggestedSurahNum || prevTahsin?.module?.surahNum || 1;
   const tahsinAyahStart = prevTahsin?.suggestedAyahStart || prevTahsin?.module?.ayahStart || 1;
   const tahsinAyahEnd = prevTahsin?.suggestedAyahEnd || prevTahsin?.module?.ayahEnd || getSurahByNum(tahsinSurah).ayahCount;
@@ -187,7 +200,7 @@ function startSessionForStudent(teacher, student) {
           endBookPage: tahsinBookPage,
         });
 
-  const tahfidzBook = prevTahfidz ? prevTahfidz.bookId : "book_quran";
+  const tahfidzBook = prevTahfidz?.bookId || (quranAvailable ? "book_quran" : "");
   const tahfidzSurah = prevTahfidz?.suggestedSurahNum || prevTahfidz?.module?.surahNum || 78;
   const tahfidzSurahInfo = getSurahByNum(tahfidzSurah);
   const tahfidzAyahStart = prevTahfidz?.suggestedAyahStart || 1;
@@ -196,6 +209,11 @@ function startSessionForStudent(teacher, student) {
     ? prevTahfidz.suggestedPage
     : getCalibratedQuranPdfPage(tahfidzSurah, tahfidzAyahStart);
   const tahfidzLabel = buildSurahLabel(tahfidzSurah, tahfidzAyahStart, tahfidzAyahEnd);
+  const selectedModules = [
+    ...(tahsinBooks.length || quranAvailable ? ["tahsin"] : []),
+    ...(quranAvailable ? ["tahfidz"] : []),
+  ];
+  if (!selectedModules.length && studentBooks.some((book) => book.category === "tajwid")) selectedModules.push("tajwid");
 
   const nowIso = new Date().toISOString();
   const previousSession = getStudentSessions(student.id)[0] || null;
@@ -218,11 +236,11 @@ function startSessionForStudent(teacher, student) {
       reflectionNote: "",
       openingPrayerDone: false,
       modeType: "both",
-      selectedModules: ["tahsin", "tahfidz"],
+      selectedModules,
       previousApersepsi: previousSession?.nextTarget || "",
       currentApersepsi: "",
       showAnnotationsOnStudent: true,
-      activeModule: "tahsin",
+      activeModule: selectedModules.includes("tahsin") ? "tahsin" : selectedModules[0],
       liveViewBookId: tahsinBook,
       liveViewPage: tahsinPage,
       liveViewMode: "tahsin",
@@ -330,7 +348,7 @@ function renderTeacherDashboard(container, teacher) {
         <div>
           <div class="kpi-label">Buku PDF Sumber</div>
           <div class="kpi-value">${s.books.length} PDF</div>
-          <div class="kpi-meta">Iqro, UMMI 1–6 &amp; Mushaf</div>
+          <div class="kpi-meta">Buku mengikuti akses Admin</div>
         </div>
         <div class="kpi-icon">${icon("bookOpen")}</div>
       </div>
@@ -860,23 +878,39 @@ function renderStep2OpeningPrayer(container, active, setStep) {
 function renderStep3ModeSetup(container, active, setStep) {
   const s = getState();
   const chosen = selectedModules(active);
+  const availableBooks = getBooksAvailableToStudents();
+  const availableTahsinBooks = availableBooks.filter((book) => book.category === "tahsin" || book.category === "both");
+  const quranAvailable = availableBooks.some((book) => book.id === "book_quran");
+  const tajwidAvailable = availableBooks.some((book) => book.category === "tajwid");
+  if (!isBookAvailableToStudents(active.modules.tahsin.bookId) && availableTahsinBooks.length) {
+    const replacement = availableTahsinBooks[0];
+    active.modules.tahsin.bookId = replacement.id;
+    active.modules.tahsin.page = 1;
+    active.modules.tahsin.bookPage = 1;
+    active.modules.tahsin.endPage = 1;
+    active.modules.tahsin.rangeLabel = replacement.title;
+    updateStateQuiet(() => {});
+  }
   const prevTahsin = getPreviousModuleProgress(active.studentId, "tahsin");
   const prevTahfidz = getPreviousModuleProgress(active.studentId, "tahfidz");
   const modes = [
     {
       key: "tahsin",
       title: "Tahsin",
-      desc: "Fokus perbaikan bacaan, makhraj, & tajwid langsung pada PDF Iqro / UMMI / Mushaf.",
+      desc: "Fokus perbaikan bacaan, makhraj, dan tajwid pada buku ajar yang dibuka Admin.",
+      available: availableTahsinBooks.length > 0,
     },
     {
       key: "tahfidz",
       title: "Tahfidz",
       desc: "Fokus setoran hafalan baru (ziyadah) dan muraja'ah pada PDF Mushaf Al-Qur'an.",
+      available: quranAvailable,
     },
     {
       key: "tajwid",
       title: "Materi Tajwid",
-      desc: "Bahas kaidah tajwid, contoh bacaan, dan praktik lisan bersama siswa.",
+      desc: "Bahas kaidah tajwid, contoh bacaan, dan praktik lisan dengan PDF rujukan.",
+      available: tajwidAvailable,
     },
   ];
 
@@ -899,7 +933,7 @@ function renderStep3ModeSetup(container, active, setStep) {
       <div class="card-header">
         <div>
           <h3 class="card-title">Tahap 3: Apersepsi &amp; Pilihan Materi</h3>
-          <p class="card-subtitle">Seluruh buku (<strong>Iqro' 1–6</strong>, <strong>UMMI 1–6</strong>, &amp; <strong>Al-Qur'an</strong>) sudah dikalibrasi ke halaman cetak aslinya.</p>
+          <p class="card-subtitle">Buku yang tersedia untuk sesi mengikuti izin akses dari Admin.</p>
         </div>
       </div>
       <div class="card-body">
@@ -918,12 +952,12 @@ function renderStep3ModeSetup(container, active, setStep) {
           ${modes
             .map(
               (m) => `
-              <button type="button" class="mode-card ${chosen.includes(m.key) ? "active" : ""}" data-choose-mode="${m.key}" aria-pressed="${chosen.includes(m.key)}">
+              <button type="button" class="mode-card ${chosen.includes(m.key) ? "active" : ""}" data-choose-mode="${m.key}" aria-pressed="${chosen.includes(m.key)}" ${m.available ? "" : "disabled title=\"Buku rujukan untuk mode ini belum dibuka Admin\""}>
                 <div class="row-between" style="margin-bottom:6px;">
                   <strong style="font-size:14.5px;">${esc(m.title)}</strong>
                   ${chosen.includes(m.key) ? `<span class="badge badge-primary">Dipilih</span>` : ""}
                 </div>
-                <div style="font-size:12.5px; color:var(--text-secondary); line-height:1.45;">${esc(m.desc)}</div>
+                <div style="font-size:12.5px; color:var(--text-secondary); line-height:1.45;">${esc(m.desc)}${m.available ? "" : " · Belum tersedia"}</div>
               </button>`
             )
             .join("")}
@@ -952,7 +986,7 @@ function renderStep3ModeSetup(container, active, setStep) {
                      <div class="form-group" style="margin-bottom:${tahsinIsQuran ? "10px" : "0"};">
                        <label class="form-label">Buku Ajar / Mushaf</label>
                        <select class="select" id="cfg-tahsin-book">
-                         ${s.books
+                       ${availableTahsinBooks
                            .map(
                              (b) =>
                                `<option value="${esc(b.id)}" ${
@@ -1296,6 +1330,30 @@ function renderStep4Learning(container, active, setStep) {
   const previousStep = activeMod === "tahfidz" && selectedModules(active).includes("tahsin") ? 4 : 3;
   const nextLabel = nextStep === 5 ? "Lanjut ke Tahfidz" : nextStep === 6 ? "Lanjut ke Tajwid" : "Lanjut ke Evaluasi";
   const modCfg = active.modules[activeMod];
+  const moduleBooks = getBooksAvailableToStudents().filter((book) => activeMod === "tahfidz"
+    ? book.id === "book_quran"
+    : book.category === "tahsin" || book.category === "both");
+  if (!moduleBooks.some((book) => book.id === modCfg.bookId)) {
+    const replacement = moduleBooks[0];
+    if (!replacement) {
+      container.innerHTML = `<div class="card"><div class="card-body empty-state">
+        <h3>Buku untuk ${activeMod === "tahfidz" ? "Tahfidz" : "Tahsin"} belum tersedia</h3>
+        <p>Minta Admin membuka buku yang sesuai, atau lanjutkan ke materi berikutnya.</p>
+        <button type="button" class="btn btn-primary" id="btn-skip-unavailable-book">${nextLabel}</button>
+      </div></div>`;
+      container.querySelector("#btn-skip-unavailable-book")?.addEventListener("click", () => setStep(nextStep));
+      return;
+    }
+    modCfg.bookId = replacement.id;
+    modCfg.page = 1;
+    modCfg.bookPage = 1;
+    modCfg.endPage = 1;
+    modCfg.rangeLabel = replacement.title;
+    active.liveViewBookId = replacement.id;
+    active.liveViewPage = 1;
+    active.liveViewMode = activeMod;
+    updateStateQuiet(() => {});
+  }
   const isQuran = modCfg.bookId === "book_quran";
   const isIqro = isIqroBook(modCfg.bookId);
   const isUmmi = isUmmiBook(modCfg.bookId);
@@ -1343,7 +1401,7 @@ function renderStep4Learning(container, active, setStep) {
               : `<div class="row" style="gap:6px;">
                    <span style="font-size:12px; font-weight:600; color:var(--text-muted);">Mulai:</span>
                    <select class="select" id="step4-book" style="width:auto; min-width:190px; padding:6px 10px; font-size:12.5px; font-weight:600;">
-                     ${s.books
+                     ${moduleBooks
                        .map(
                          (b) =>
                            `<option value="${esc(b.id)}" ${b.id === modCfg.bookId ? "selected" : ""}>${esc(b.title)}</option>`

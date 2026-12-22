@@ -9,6 +9,7 @@ import {
   getAnnotatedBooksForStudent,
   getBookById,
   getCurrentUser,
+  getBooksAvailableToStudents,
   getPinErrors,
   getState,
   getStudentAllPins,
@@ -16,6 +17,7 @@ import {
   getStudentSchedule,
   getStudentSessions,
   getUserById,
+  isBookAvailableToStudents,
   selectedModulesFor,
   STEP_META,
   updateState,
@@ -71,10 +73,24 @@ export function renderStudentView(container, route) {
 }
 
 function openPdfAt(bookId, page, mode) {
+  if (!isBookAvailableToStudents(bookId)) {
+    showToast("Buku ini belum tersedia untuk siswa. Silakan hubungi Admin.");
+    return;
+  }
   reviewContext = {studentId:getCurrentUser().id, bookId, page, mode};
   updateState((st) => {
     st.activeRoute = "review";
   });
+}
+
+function availableProgressBook(progress, subject) {
+  const saved = progress || {};
+  if (saved.bookId && isBookAvailableToStudents(saved.bookId)) return saved;
+  const books = getBooksAvailableToStudents();
+  const fallback = books.find((book) => book.category === subject || book.category === "both");
+  return fallback
+    ? {...saved, bookId:fallback.id, page:1, bookPage:1, label:`Mulai dari ${fallback.title}`, nextTarget:"Mulai dari halaman awal"}
+    : {...saved, bookId:null, page:1, bookPage:1, label:"Belum ada buku yang dibuka", nextTarget:"Admin belum membuka buku ajar"};
 }
 
 function renderStudentLiveFollow(container, student) {
@@ -268,15 +284,16 @@ function renderStudentDashboard(container, student) {
   const teacher = getUserById(student.teacherId);
   const sessions = getStudentSessions(student.id);
   const latestSession = sessions[0] || null;
-  const pins = getStudentAllPins(student.id);
-  const annotatedBooks = getAnnotatedBooksForStudent(student.id);
+  const pins = getStudentAllPins(student.id).filter((pin) => isBookAvailableToStudents(pin.bookId));
+  const annotatedBooks = getAnnotatedBooksForStudent(student.id).filter((book) => isBookAvailableToStudents(book.bookId));
+  const availableBooks = getBooksAvailableToStudents();
   const sch = getStudentSchedule(student.id);
   const pStats = getStudentPunctualityStats(student.id);
   const checkInIso = s.studentCheckIns?.[student.id];
   const hasLive = Boolean(s.activeSession && s.activeSession.studentId === student.id);
 
-  const tahsin = student.progress?.tahsin || {};
-  const tahfidz = student.progress?.tahfidz || {};
+  const tahsin = availableProgressBook(student.progress?.tahsin, "tahsin");
+  const tahfidz = availableProgressBook(student.progress?.tahfidz, "both");
 
   container.innerHTML = `
     <!-- Active Teacher Session Banner OR Pre-Session Portal Check-in -->
@@ -375,7 +392,7 @@ function renderStudentDashboard(container, student) {
           <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
             <strong>Target berikutnya:</strong> ${esc(tahsin.nextTarget || "-")}
           </div>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-review-tahsin">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-review-tahsin" ${tahsin.bookId ? "" : "disabled"}>
             ${icon("bookOpen")} Buka PDF Tahsin &amp; Klik Anotasi
           </button>
         </div>
@@ -398,10 +415,31 @@ function renderStudentDashboard(container, student) {
           <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:14px;">
             <strong>Target berikutnya:</strong> ${esc(tahfidz.nextTarget || "-")}
           </div>
-          <button type="button" class="btn btn-gold btn-sm" id="btn-review-tahfidz">
+          <button type="button" class="btn btn-gold btn-sm" id="btn-review-tahfidz" ${tahfidz.bookId ? "" : "disabled"}>
             ${icon("eyeOff")} Buka PDF Mushaf &amp; Uji Hafalan
           </button>
         </div>
+      </div>
+    </div>
+
+    <div class="card student-book-library" style="margin-bottom:20px;">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">${icon("bookOpen")} Buku yang Tersedia</h3>
+          <p class="card-subtitle">Daftar ini mengikuti pengaturan akses dari Admin.</p>
+        </div>
+        <span class="badge badge-primary">${availableBooks.length} buku</span>
+      </div>
+      <div class="card-body">
+        ${availableBooks.length
+          ? `<div class="student-book-grid">${availableBooks.map((book) => `
+              <article class="student-book-card">
+                <span class="badge ${book.category === "tajwid" ? "badge-gold" : book.category === "both" ? "badge-primary" : "badge-success"}">${book.category === "tajwid" ? "Materi Tajwid" : book.category === "both" ? "Tahsin & Tahfidz" : "Tahsin"}</span>
+                <h4>${esc(book.title)}</h4>
+                <p>${esc(book.fileName || book.name || "Buku ajar PDF")}</p>
+                <button type="button" class="btn btn-secondary btn-sm" data-open-available-book="${esc(book.id)}">${icon("bookOpen")} Buka buku</button>
+              </article>`).join("")}</div>`
+          : `<div class="empty-state" style="padding:18px;">Admin belum membuka buku ajar untuk siswa.</div>`}
       </div>
     </div>
 
@@ -568,11 +606,11 @@ function renderStudentDashboard(container, student) {
   });
 
   container.querySelector("#btn-review-tahsin")?.addEventListener("click", () => {
-    openPdfAt(tahsin.bookId || "book_ummi_3", tahsin.page || 9, "tahsin");
+    if (tahsin.bookId) openPdfAt(tahsin.bookId, tahsin.page || 9, "tahsin");
   });
 
   container.querySelector("#btn-review-tahfidz")?.addEventListener("click", () => {
-    openPdfAt(tahfidz.bookId || "book_quran", tahfidz.page || 545, "tahfidz");
+    if (tahfidz.bookId) openPdfAt(tahfidz.bookId, tahfidz.page || 545, "tahfidz");
   });
 
   container.querySelectorAll("[data-open-pdf]").forEach((el) => {
@@ -583,13 +621,20 @@ function renderStudentDashboard(container, student) {
       openPdfAt(bId, pg, bId === "book_quran" ? "tahfidz" : "tahsin");
     });
   });
+  container.querySelectorAll("[data-open-available-book]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const book = getState().books.find((entry) => entry.id === button.dataset.openAvailableBook);
+      if (book) openPdfAt(book.id, 1, book.category === "tajwid" ? "tajwid" : book.category === "both" ? "tahfidz" : "tahsin");
+    });
+  });
 }
 
 function renderStudentReview(container, student) {
-  const tahsin = student.progress?.tahsin || { bookId: "book_ummi_3", page: 9 };
-  const tahfidz = student.progress?.tahfidz || { bookId: "book_quran", page: 545 };
+  const tahsin = availableProgressBook(student.progress?.tahsin || {page:1}, "tahsin");
+  const tahfidz = availableProgressBook(student.progress?.tahfidz || {bookId:"book_quran",page:545}, "both");
 
-  const activeBook = reviewContext.bookId || tahsin.bookId;
+  const requestedBook = reviewContext.bookId || tahsin.bookId;
+  const activeBook = isBookAvailableToStudents(requestedBook) ? requestedBook : tahsin.bookId;
   const activePage = reviewContext.page || tahsin.page || 1;
   const activeMode = reviewContext.mode || "tahsin";
 
@@ -613,7 +658,7 @@ function renderStudentReview(container, student) {
       </div>
     </div>
 
-    <div id="student-reader-mount"></div>
+    ${activeBook ? `<div id="student-reader-mount"></div>` : `<div class="card"><div class="card-body empty-state">Admin belum membuka akses buku untuk siswa.</div></div>`}
   `;
 
   container.querySelector("#rev-tab-tahsin")?.addEventListener("click", () => {
@@ -628,7 +673,7 @@ function renderStudentReview(container, student) {
     });
   });
 
-  mountInteractiveReader(container.querySelector("#student-reader-mount"), {
+  if (activeBook) mountInteractiveReader(container.querySelector("#student-reader-mount"), {
     studentId: student.id,
     bookId: activeBook,
     page: activePage,

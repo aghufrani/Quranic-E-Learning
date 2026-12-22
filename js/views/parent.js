@@ -5,12 +5,14 @@ import {
   formatDateId,
   formatTimeId,
   getChildrenForParent,
+  getBooksAvailableToStudents,
   getCurrentUser,
   getStudentAllPins,
   getStudentPunctualityStats,
   getStudentSchedule,
   getStudentSessions,
   getUserById,
+  isBookAvailableToStudents,
   summarizePinErrors,
   updateState,
 } from "../store.js";
@@ -19,6 +21,15 @@ import { categoryMeta, esc, gradeBadge, modeBadge, openImageLightbox } from "../
 
 let selectedChildId = null;
 let parentPdfCtx = null;
+
+function availableChildBook(progress, category) {
+  const saved = progress || {};
+  if (saved.bookId && isBookAvailableToStudents(saved.bookId)) return saved;
+  const fallback = getBooksAvailableToStudents().find((book) => book.category === category || book.category === "both");
+  return fallback
+    ? {...saved, bookId:fallback.id, page:1, label:`Mulai dari ${fallback.title}`}
+    : {...saved, bookId:null, page:1, label:"Belum ada buku yang dibuka"};
+}
 
 import { renderPerformance } from "./tajwid.js";
 
@@ -329,8 +340,10 @@ function renderParentDashboard(container, child) {
 }
 
 function renderParentPdfViewer(container, child) {
-  const bookId = parentPdfCtx?.bookId || child.progress?.tahsin?.bookId || "book_ummi_3";
-  const page = parentPdfCtx?.page || child.progress?.tahsin?.page || 1;
+  const tahsin = availableChildBook(child.progress?.tahsin, "tahsin");
+  const requestedBook = parentPdfCtx?.bookId || tahsin.bookId;
+  const bookId = isBookAvailableToStudents(requestedBook) ? requestedBook : tahsin.bookId;
+  const page = bookId === parentPdfCtx?.bookId ? parentPdfCtx?.page || 1 : tahsin.page || 1;
   const mode = parentPdfCtx?.mode || "tahsin";
 
   container.innerHTML = `
@@ -346,7 +359,7 @@ function renderParentPdfViewer(container, child) {
       </div>
     </div>
 
-    <div id="parent-reader-mount"></div>
+    ${bookId ? `<div id="parent-reader-mount"></div>` : `<div class="card"><div class="card-body empty-state">Admin belum membuka akses buku untuk siswa.</div></div>`}
   `;
 
   container.querySelector("#btn-pdf-back")?.addEventListener("click", () => {
@@ -355,7 +368,7 @@ function renderParentPdfViewer(container, child) {
     });
   });
 
-  mountInteractiveReader(container.querySelector("#parent-reader-mount"), {
+  if (bookId) mountInteractiveReader(container.querySelector("#parent-reader-mount"), {
     studentId: child.id,
     bookId,
     page,

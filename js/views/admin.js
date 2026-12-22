@@ -3,12 +3,13 @@ import { icon } from "../icons.js";
 import {
   DAYS_ID,
   getState,
+  isBookAvailableToStudents,
   getStudentPunctualityStats,
   getUserById,
   uid,
   updateState,
 } from "../store.js";
-import { deleteScheduleFromDrive, isGasConnected, saveScheduleToDrive, saveUserToDrive, syncBooksFromDrive } from "../api.js";
+import { deleteScheduleFromDrive, isGasConnected, saveScheduleToDrive, saveStudentBookAccess, saveUserToDrive, syncBooksFromDrive } from "../api.js";
 import { categoryMeta, esc, gradeBadge, openModal, showToast } from "../ui.js";
 
 export function renderAdminView(container, route) {
@@ -314,9 +315,9 @@ function renderAdminOverview(container) {
       </div>
       <div class="kpi-card">
         <div>
-          <div class="kpi-label">Buku Ajar Drive</div>
+          <div class="kpi-label">Katalog Buku Ajar</div>
           <div class="kpi-value">${s.books.length} PDF</div>
-          <div class="kpi-meta">${isGasConnected() ? "Tersambung GAS" : "Katalog Drive siap"}</div>
+          <div class="kpi-meta">Drive + PDF lokal${isGasConnected() ? " · tersambung GAS" : ""}</div>
         </div>
         <div class="kpi-icon">${icon("bookOpen")}</div>
       </div>
@@ -500,49 +501,81 @@ function renderAdminUsers(container) {
 function renderAdminBooks(container) {
   const s = getState();
   container.innerHTML = `
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h3 class="card-title">${icon("bookOpen")} Katalog Buku Ajar (Folder Google Drive)</h3>
-          <p class="card-subtitle">
-            Sumber: <strong>Quranic E-Learning / Buku ajar</strong> (ID: <code>${esc(s.driveConfig.booksFolderId)}</code>)
-          </p>
+    <div class="stack">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">${icon("bookOpen")} Katalog &amp; Akses Buku Siswa</h3>
+            <p class="card-subtitle">Tentukan buku yang dapat dibuka siswa dan wali. UMMI tetap tersimpan sebagai opsi, tetapi nonaktif sampai izin lembaga diperoleh.</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-sync-drive-books">${icon("cloud")} Sinkronisasi Drive</button>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-sync-drive-books">${icon("cloud")} Sinkronisasi Drive</button>
+        <div class="card-body" style="padding-top:0;">
+          <div class="book-access-source">Katalog mencakup PDF dari Drive dan berkas lokal. Folder Drive: <strong>Quranic E-Learning / Buku ajar</strong> · ID <code>${esc(s.driveConfig.booksFolderId)}</code></div>
+        </div>
       </div>
-      <div class="table-wrap">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Judul Buku</th>
-              <th>Nama File PDF di Drive</th>
-              <th>Mode</th>
-              <th>Ukuran</th>
-              <th>Drive File ID</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${s.books
-              .map(
-                (b) => `
-                <tr>
-                  <td style="font-weight:700;">${esc(b.title)}</td>
-                  <td style="font-size:12.5px; color:var(--text-secondary);">${esc(b.fileName)}</td>
-                  <td>
-                    <span class="badge ${b.category === "both" ? "badge-primary" : "badge-success"}">
-                      ${b.category === "both" ? "Tahsin & Tahfidz" : "Tahsin"}
-                    </span>
-                  </td>
-                  <td>${esc(b.size)}</td>
-                  <td><code style="font-size:11.5px;">${esc(b.driveFileId)}</code></td>
-                </tr>`
-              )
-              .join("")}
-          </tbody>
-        </table>
+
+      <div class="card">
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr><th>Judul buku</th><th>File</th><th>Materi</th><th>Ukuran</th><th>Akses siswa</th></tr>
+            </thead>
+            <tbody>
+              ${s.books.map((book) => {
+                const available = isBookAvailableToStudents(book);
+                const isUmmi = /^book_ummi_/i.test(book.id) || /ummi/i.test(`${book.title} ${book.fileName || ""}`);
+                return `
+                  <tr>
+                    <td style="font-weight:700;">${esc(book.title)}</td>
+                    <td style="font-size:12px;color:var(--text-secondary);">${esc(book.fileName || book.name || "Buku lokal")}</td>
+                    <td><span class="badge ${book.category === "both" ? "badge-primary" : book.category === "tajwid" ? "badge-gold" : "badge-success"}">${book.category === "both" ? "Tahsin & Tahfidz" : book.category === "tajwid" ? "Materi Tajwid" : "Tahsin"}</span></td>
+                    <td>${esc(book.size || "—")}</td>
+                    <td>
+                      <label class="book-access-toggle ${available ? "is-on" : "is-off"}">
+                        <input type="checkbox" data-book-access="${esc(book.id)}" ${available ? "checked" : ""} aria-label="Izinkan siswa membuka ${esc(book.title)}">
+                        <span>${available ? "Tersedia" : "Tidak ditampilkan"}</span>
+                      </label>
+                      ${isUmmi ? `<div class="book-access-note">Opsi UMMI · aktifkan setelah izin lembaga disetujui.</div>` : ""}
+                    </td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   `;
+
+  container.querySelectorAll("[data-book-access]").forEach((input) => {
+    input.addEventListener("change", async () => {
+      const bookId = input.dataset.bookAccess;
+      const available = input.checked;
+      input.disabled = true;
+      try {
+        const result = await saveStudentBookAccess(bookId, available);
+        updateState((state) => {
+          state.studentBookAccess ??= {};
+          state.studentBookAccess[bookId] = available;
+        });
+        if (input.isConnected) {
+          input.disabled = false;
+          const label = input.closest(".book-access-toggle");
+          label?.classList.toggle("is-on", available);
+          label?.classList.toggle("is-off", !available);
+          const status = label?.querySelector("span");
+          if (status) status.textContent = available ? "Tersedia" : "Tidak ditampilkan";
+        }
+        showToast(result?.local
+          ? "Perubahan hanya tersimpan pada perangkat ini. Hubungkan Apps Script untuk menerapkannya ke semua siswa."
+          : available ? "Buku kini tersedia untuk siswa." : "Buku disembunyikan dari siswa.");
+      } catch (error) {
+        input.checked = !available;
+        input.disabled = false;
+        showToast(`Pengaturan akses buku gagal disimpan: ${error.message}`);
+      }
+    });
+  });
 
   container.querySelector("#btn-sync-drive-books")?.addEventListener("click", async () => {
     try {

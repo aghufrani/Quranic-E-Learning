@@ -59,7 +59,14 @@ async function loadAccountData(token) {
   } catch (error) {
     if (!String(error.message).includes("tidak dikenal")) throw error;
   }
-  return { users: accountData.users || [], sessions: sessionData.sessions || [], schedules, activeSession };
+  let studentBookAccess = null;
+  try {
+    const accessData = await authenticatedGet("getStudentBookAccess", token);
+    studentBookAccess = accessData.access && typeof accessData.access === "object" ? accessData.access : {};
+  } catch (error) {
+    if (!String(error.message).includes("tidak dikenal")) throw error;
+  }
+  return { users: accountData.users || [], sessions: sessionData.sessions || [], schedules, activeSession, studentBookAccess };
 }
 
 export async function loginToGas(email, password) {
@@ -84,6 +91,7 @@ export async function loginToGas(email, password) {
       state.sessions = account.sessions;
       state.schedules = account.schedules;
       state.activeSession = account.activeSession;
+      if (account.studentBookAccess) state.studentBookAccess = account.studentBookAccess;
       state.annotations = {};
       state.tajwidProgress = {};
     });
@@ -110,6 +118,7 @@ export async function restoreGasSession() {
       state.sessions = account.sessions;
       state.schedules = account.schedules;
       state.activeSession = account.activeSession;
+      if (account.studentBookAccess) state.studentBookAccess = account.studentBookAccess;
       state.currentUserId = user.id;
       state.annotations = {};
       state.tajwidProgress = {};
@@ -219,6 +228,11 @@ export async function syncBooksFromDrive() {
     });
   }
   return data;
+}
+
+export async function saveStudentBookAccess(bookId, available) {
+  if (!isGasConnected()) return { ok:true, local:true };
+  return gasRequest("setStudentBookAccess", { bookId, available:Boolean(available) });
 }
 
 export async function saveAnnotationToDrive(studentId, bookId, page, pageData) {

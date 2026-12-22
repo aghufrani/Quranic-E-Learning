@@ -9,6 +9,21 @@ export const TAJWID_CHAPTERS = [
     title: "Pengantar Ilmu Tajwid & Kaidah Lahn",
     shortTitle: "Pengantar & Lahn",
     durationMin: 15,
+    expandedDiscussion: [
+      {heading:"Menjaga huruf, bukan sekadar memperindah suara", paragraphs:[
+        "Tajwid membimbing pembaca mengucapkan huruf dari tempat keluarnya, menjaga sifat asli huruf, lalu menerapkan hukum yang muncul karena huruf di sekitarnya. Karena itu, bacaan yang terdengar merdu tetap perlu diperiksa: apakah hurufnya tepat, panjangnya terjaga, dan tempat berhentinya sesuai?",
+        "Latihan dimulai dari mendengar contoh guru, menirukan satu potongan pendek, lalu mengulang dengan tempo stabil. Guru membetulkan satu sasaran pada satu waktu—misalnya makhraj, ghunnah, atau mad—agar siswa dapat membedakan bunyi yang berubah."
+      ]},
+      {heading:"Tempo membantu latihan tetap tertib", paragraphs:[
+        "Tahqiq memberi ruang untuk mengamati gerak lidah dan bibir. Tartil menjaga ketenangan dan kejelasan. Tadwir berada di antara tartil dan hadr. Hadr lebih cepat, tetapi tidak boleh membuat huruf, dengung, atau panjang mad hilang.",
+        "Gunakan tempo yang memungkinkan setiap hukum tetap terdengar. Saat muraja'ah, jangan mempercepat bacaan sampai sifat huruf melebur; saat talaqqi, jangan memanjangkan bunyi di luar kadar yang dipelajari."
+      ]},
+      {heading:"Membedakan jenis kekeliruan", paragraphs:[
+        "Lahn jali tampak pada perubahan huruf atau harakat dan dapat mengubah lafaz. Lahn khafi terjadi ketika hukum bacaan kurang sempurna, misalnya dengung atau mad tidak konsisten. Catat bentuk kesalahan dan contoh yang benar, lalu minta siswa mengulang pada kata dan konteks ayat yang sama."
+      ]}
+    ],
+    summary:["Tajwid menjaga makhraj, sifat huruf, dan hukum bacaan.","Pilih tempo sesuai tujuan tanpa menghilangkan hak huruf.","Pisahkan koreksi lahn jali dan lahn khafi, lalu latih ulang pada contoh yang sama."],
+    references:[{id:"tajwid",note:"Bagian pengantar, tanda huruf, dan pengucapan; gunakan bersama talaqqi guru."}],
     objectives: [
       "Memahami pengertian, tujuan, dan hukum mengamalkan ilmu tajwid.",
       "Mengenali 4 tingkatan tempo bacaan Al-Qur'an (Tahqiq, Tartil, Tadwir, Hadr).",
@@ -84,6 +99,18 @@ export const TAJWID_CHAPTERS = [
     title: "Makharijul Huruf (Tempat Keluar Huruf)",
     shortTitle: "Makharijul Huruf",
     durationMin: 25,
+    expandedDiscussion: [
+      {heading:"Lima kelompok makhraj dan titik-titiknya", paragraphs:[
+        "Al-jauf adalah rongga mulut untuk huruf mad. Al-halq memiliki pangkal, tengah, dan ujung tenggorokan: hamzah-ha, 'ain-ha, serta ghain-kha. Asy-syafatan menggunakan bibir dan pertemuannya dengan gigi atas. Al-khaisyum menjadi jalur bunyi ghunnah.",
+        "Al-lisan memiliki beberapa titik yang rapat: bagian pangkal, tengah, sisi, tepi, dan ujung lidah. Karena jaraknya berdekatan, kelompok seperti qaf-kaf, dal-ta-tha, atau sin-shad perlu dilatih dengan posisi yang jelas, bukan dengan menambah vokal."
+      ]},
+      {heading:"Cara menguji bunyi huruf", paragraphs:[
+        "Untuk menemukan titik keluarnya, ucapkan huruf bersukun setelah hamzah berharakat, seperti a-b, a-h, atau a-'ain. Dengarkan bagian yang menyentuh atau menyempit, bukan hanya bunyi akhir. Bandingkan pasangan huruf secara bergantian dengan harakat dan volume yang sama.",
+        "Perhatikan batas bibir dan gigi: fa menyentuh gigi seri atas dengan bibir bawah, sementara ba, mim, dan wau melibatkan kedua bibir. Untuk huruf tebal-tipis, pertahankan titik keluar yang sama sambil mendengar perubahan ruang suara."
+      ]}
+    ],
+    summary:["Lima makhraj umum: al-jauf, al-halq, al-lisan, asy-syafatan, dan al-khaisyum.","Tenggorokan dan lidah memiliki beberapa titik; bedakan huruf yang berdekatan dengan posisi yang tepat.","Latih huruf sukun setelah hamzah berharakat dan jaga agar tidak muncul vokal tambahan."],
+    references:[{id:"makhraj",note:"Makharijul huruf dan sifatnya dijelaskan per huruf; lihat PDF hlm. 6–40."}],
     objectives: [
       "Menghafal 5 makhraj umum (Al-Jauf, Al-Halq, Al-Lisan, Asy-Syafatan, Al-Khaisyum).",
       "Membedakan makhraj huruf-huruf yang mirip bunyinya (ح-ه، ع-ء، ص-س، ذ-ز-ظ، ق-ك).",
@@ -153,6 +180,18 @@ export const TAJWID_CHAPTERS = [
     title: "Sifatul Huruf (Karakteristik Bunyi Huruf)",
     shortTitle: "Sifatul Huruf",
     durationMin: 25,
+    expandedDiscussion: [
+      {heading:"Sifat yang berpasangan", paragraphs:[
+        "Setelah makhraj tepat, periksa sifat yang membedakan kualitas bunyi. Hams mengalirkan napas, sedangkan jahr menahan alirannya. Syiddah menahan suara, rakhawah membiarkannya mengalir, dan tawassuth berada di antara keduanya.",
+        "Isti'la mengangkat bagian belakang lidah dan memberi kesan tebal; istifal membuat lidah lebih rendah. Ithbaq dan infitah menggambarkan rapat atau terbukanya ruang lidah terhadap langit-langit. Sifat pasangan ini membantu membedakan bunyi tanpa memindahkan makhraj."
+      ]},
+      {heading:"Sifat khusus dan dampaknya", paragraphs:[
+        "Beberapa huruf membawa sifat khusus, misalnya shafir pada sin-shad-zay, qalqalah pada qaf-tha-ba-jim-dal ketika sukun, lin pada wau atau ya sukun setelah fathah, dan tafasysyi pada syin. Ra memiliki takrir yang perlu dikendalikan agar getarannya tidak berlebihan.",
+        "Saat berlatih, gunakan satu sifat sebagai fokus. Rekam atau dengarkan ulang kata pendek, lalu cek apakah napas, pantulan, atau ketebalan bunyi muncul tanpa menambah harakat."
+      ]}
+    ],
+    summary:["Sifat huruf melengkapi makhraj dan membedakan kualitas bunyi.","Kenali pasangan hams-jahr, syiddah-rakhawah, isti'la-istifal, serta ithbaq-infitah.","Sifat khusus seperti shafir, qalqalah, lin, dan tafasysyi dipraktikkan sesuai hurufnya."],
+    references:[{id:"makhraj",note:"Rujukan utama sifat tiap huruf dan ilustrasi titik artikulasi."},{id:"tajwid",note:"Bagian qalqalah dan tafkhim-tarqiq sebagai latihan penerapan sifat."}],
     objectives: [
       "Memahami sifat-sifat huruf yang berlawanan (Hams/Jahr, Syiddah/Tawassuth/Rakhawah, Isti'la/Istifal, Ithbaq/Infitah).",
       "Memahami sifat huruf tunggal (Shafir, Qalqalah, Lin, Tafasysyi, Istithalah, Takrir, Inhiraf).",
@@ -227,6 +266,18 @@ export const TAJWID_CHAPTERS = [
     title: "Hukum Nun Sukun (نْ) & Tanwin (ً ٍ ٌ)",
     shortTitle: "Nun Sukun & Tanwin",
     durationMin: 25,
+    expandedDiscussion: [
+      {heading:"Tentukan hukum dari huruf sesudahnya", paragraphs:[
+        "Nun sukun atau tanwin dibaca dengan melihat huruf berikutnya. Enam huruf tenggorokan menghasilkan izhar halqi. Empat huruf ya, nun, mim, wau menyebabkan idgham bighunnah; lam dan ra menyebabkan idgham bilaghunnah. Idgham umumnya terjadi saat nun sukun dan huruf pemicu berada pada dua kata.",
+        "Ba menghasilkan iqlab: bunyi nun/tanwin diarahkan menjadi mim samar dengan ghunnah. Lima belas huruf lainnya masuk ikhfa haqiqi; bunyi nun disamarkan di antara izhar dan idgham. Jangan mengunci lidah pada makhraj nun saat ikhfa."
+      ]},
+      {heading:"Dengung dan pengecualian satu kata", paragraphs:[
+        "Pada bacaan yang berdengung, tahan ghunnah dengan ukuran dua harakat yang wajar dan stabil. Ikhfa menyesuaikan ketebalan bunyi dengan huruf setelahnya; iqlab memakai penutupan bibir ringan karena perubahan ke bunyi mim.",
+        "Empat kata yang dikenal sebagai izhar mutlaq—الدنيا, بنيان, قنوان, dan صنوان—dibaca jelas karena nun sukun bertemu wau atau ya dalam satu kata. Tandai kata-kata ini agar aturan idgham tidak diterapkan secara otomatis."
+      ]}
+    ],
+    summary:["Baca nun sukun/tanwin berdasarkan huruf pemicu: izhar, idgham, iqlab, atau ikhfa.","Jaga ghunnah dua harakat pada hukum yang berdengung.","Kenali empat kata izhar mutlaq ketika wau atau ya berada dalam satu kata."],
+    references:[{id:"tajwid",note:"Bagian 2.4 membahas izhar, idgham, iqlab, ikhfa, dan pengecualian izhar mutlaq."}],
     objectives: [
       "Menguasai 5 hukum Nun Sukun & Tanwin: Izhar Halqi, Idgham Bighunnah, Idgham Bilaghunnah, Iqlab, dan Ikhfa' Haqiqi.",
       "Memahami pengecualian Izhar Muthlaq (الدُّنْيَا، بُنْيَانٌ، قِنْوَانٌ، صِنْوَانٌ).",
@@ -296,6 +347,18 @@ export const TAJWID_CHAPTERS = [
     title: "Hukum Mim Sukun (مْ), Ghunnah & Idgham",
     shortTitle: "Mim Sukun & Ghunnah",
     durationMin: 20,
+    expandedDiscussion: [
+      {heading:"Tiga hukum mim sukun", paragraphs:[
+        "Mim sukun bertemu ba dibaca ikhfa syafawi: bibir dirapatkan ringan sambil menjaga dengung. Jika mim sukun bertemu mim, keduanya melebur sebagai idgham mimi dengan ghunnah. Bila bertemu huruf lain, baca izhar syafawi dengan mim yang jelas.",
+        "Ketika izhar syafawi bertemu wau atau fa, awasi posisi bibir agar mim tidak tersamar. Jangan menekan kedua bibir terlalu keras pada ikhfa; dengung terdengar, tetapi bunyi mim tetap terukur."
+      ]},
+      {heading:"Ghunnah dan pertemuan huruf", paragraphs:[
+        "Nun dan mim bertasydid memerlukan ghunnah yang jelas. Dengung bersumber dari rongga hidung, sementara posisi lidah atau bibir tetap mengikuti hurufnya. Jaga ukuran dua harakat dan hindari menambah bunyi vokal setelah dengung.",
+        "Idgham mutamatsilayn mempertemukan dua huruf yang sama; mutajanisayn mempertemukan huruf dengan makhraj sama tetapi sifat berbeda; mutaqaribayn mempertemukan dua huruf yang makhraj atau sifatnya berdekatan. Dengarkan apakah bunyi tetap jelas atau melebur sesuai kaidah dan contoh talaqqi."
+      ]}
+    ],
+    summary:["Mim sukun memiliki ikhfa syafawi, idgham mimi, dan izhar syafawi.","Nun dan mim bertasydid dibaca dengan ghunnah yang terukur.","Idgham huruf dapat terjadi karena kesamaan atau kedekatan huruf; ikuti contoh bacaan guru."],
+    references:[{id:"tajwid",note:"Bagian 2.2, 2.5, dan 2.6 membahas ghunnah, mim sukun, dan idgham."}],
     objectives: [
       "Menguasai 3 hukum Mim Sukun: Ikhfa' Syafawi, Idgham Mimi, dan Izhar Syafawi.",
       "Menerapkan Ghunnah Musyaddadah (نّ dan مّ) secara sempurna.",
@@ -363,6 +426,18 @@ export const TAJWID_CHAPTERS = [
     title: "Tafkhim, Tarqiq (Ra' & Lafzul Jalalah) & Qalqalah",
     shortTitle: "Tafkhim, Ra' & Qalqalah",
     durationMin: 20,
+    expandedDiscussion: [
+      {heading:"Tebal-tipis harus dibentuk tanpa mengubah huruf", paragraphs:[
+        "Tafkhim memberi kesan tebal dengan ruang suara yang lebih penuh; tarqiq mempertahankan bunyi tipis. Huruf isti'la memiliki kecenderungan tebal, sementara huruf lain umumnya tipis kecuali ada aturan khusus. Jangan mendorong suara ke tenggorokan sampai makhraj berubah.",
+        "Lam pada lafaz Allah dibaca tebal setelah fathah atau dhammah dan tipis setelah kasrah. Untuk ra, lihat harakatnya terlebih dahulu; bila ra sukun, periksa harakat sebelumnya dan kondisi waqaf. Pada kasus pertemuan aturan, cocokkan contoh mushaf dan talaqqi guru."
+      ]},
+      {heading:"Qalqalah bukan tambahan harakat", paragraphs:[
+        "Qalqalah berlaku pada ق ط ب ج د ketika sukun. Sughra terjadi ketika huruf qalqalah bersukun di tengah bacaan; kubra muncul saat berhenti pada huruf qalqalah di akhir kata dan pantulannya terdengar lebih kuat.",
+        "Buat pantulan singkat dari huruf itu sendiri, tanpa menambahkan bunyi a, i, atau u. Pada huruf yang bertasydid di akhir kata, jaga tekanan huruf dan pantulan tanpa memutus sifat tasydid."
+      ]}
+    ],
+    summary:["Tafkhim dan tarqiq mengubah ketebalan suara, bukan titik makhraj.","Lam pada lafaz Allah dan ra mengikuti konteks harakat serta waqaf.","Qalqalah hanya pada ق ط ب ج د yang sukun dan tidak boleh berubah menjadi vokal tambahan."],
+    references:[{id:"tajwid",note:"Bagian 1.2–1.3 menjelaskan qalqalah, huruf isti'la, lam jalalah, dan ra."},{id:"makhraj",note:"Gunakan ilustrasi tiap huruf untuk mempertahankan titik keluar ketika menebalkan atau menipiskan suara."}],
     objectives: [
       "Membedakan cara baca Lam pada lafaz 'الله' (Tafkhim vs Tarqiq).",
       "Menguasai kaidah pokok Tafkhim dan Tarqiq pada huruf Ra' (ر).",
@@ -436,6 +511,18 @@ export const TAJWID_CHAPTERS = [
     title: "Hukum Mad (Mad Thabi'i & Mad Far'i)",
     shortTitle: "Hukum Mad",
     durationMin: 25,
+    expandedDiscussion: [
+      {heading:"Mengenali huruf dan sebab mad", paragraphs:[
+        "Mad thabi'i muncul pada alif setelah fathah, wau sukun setelah dhammah, atau ya sukun setelah kasrah; ukuran dasarnya dua harakat. Mad far'i memiliki sebab tambahan, terutama hamzah atau sukun, sehingga panjang bacaan mengikuti jenisnya.",
+        "Mad wajib muttashil memiliki hamzah dalam satu kata, sedangkan mad jaiz munfashil memiliki hamzah di kata berikutnya. Mad aridh lissukun muncul ketika akhir kata dimatikan karena waqaf. Mad lazim bertemu sukun asli atau tasydid dan dibaca enam harakat; mad iwadh terjadi saat berhenti pada tanwin fathah, kecuali ta marbuthah."
+      ]},
+      {heading:"Mengukur dengan konsisten", paragraphs:[
+        "Hitungan harakat mengikuti kecepatan dasar bacaan dan jalur qiraat yang diajarkan. Sebagian jenis mad memiliki variasi panjang menurut jalur; guru menetapkan cara yang dipakai dalam kelas. Jangan mengubah panjang di tengah satu rangkaian tanpa alasan kaidah.",
+        "Latih dengan pasangan contoh: satu kata untuk muttashil, dua kata untuk munfashil, lalu ulangi contoh yang sama ketika disambung dan ketika waqaf. Pada aridh lissukun, pilihan dua, empat, atau enam harakat harus konsisten dalam konteks bacaan yang dipilih."
+      ]}
+    ],
+    summary:["Mad thabi'i berukuran dua harakat; mad far'i memiliki sebab hamzah atau sukun.","Bedakan muttashil satu kata, munfashil dua kata, aridh saat waqaf, dan lazim karena sukun asli/tasydid.","Panjang bacaan mengikuti jalur qiraat dan arahan guru secara konsisten."],
+    references:[{id:"tajwid",note:"Bagian 3 merangkum mad thabi'i dan mad far'i, termasuk mad karena hamzah, sukun, dan waqaf."}],
     objectives: [
       "Menjaga panjang Mad Thabi'i tepat 2 harakat (1 alif).",
       "Membedakan Mad Wajib Muttashil, Mad Jaiz Munfashil, Mad Aridh Lissukun, Mad Iwadh, Mad Badal, dan Mad Lazim.",
@@ -502,6 +589,18 @@ export const TAJWID_CHAPTERS = [
     title: "Waqaf, Ibtida', Saktah & Bacaan Gharib",
     shortTitle: "Waqaf & Ibtida'",
     durationMin: 20,
+    expandedDiscussion: [
+      {heading:"Waqaf menjaga hubungan makna", paragraphs:[
+        "Waqaf berarti menghentikan bacaan pada tempat tertentu; ibtida adalah memulai kembali. Selain melihat simbol pada mushaf, perhatikan hubungan kata dan kalimat. Waqaf tamm menyelesaikan makna, kafi cukup lengkap meski masih berkaitan, hasan dapat diterima tetapi hubungannya kuat, dan qabih sebaiknya dihindari karena memutus makna.",
+        "Jika berhenti karena napas, jangan memulai dari kata yang membuat makna menggantung atau berubah. Ulangi dari bagian yang memberi susunan makna utuh. Tanda waqaf membantu, tetapi pemahaman rangkaian ayat tetap diperlukan."
+      ]},
+      {heading:"Membaca tanda dan bacaan khusus", paragraphs:[
+        "Tanda seperti م, لا, ج, صلى, dan قلى memberi petunjuk kewajiban, larangan, atau pilihan berhenti dan menyambung. Bentuk tanda dapat berbeda antar cetakan mushaf, maka gunakan legenda pada mushaf yang sedang dibaca.",
+        "Saktah adalah berhenti sejenak tanpa mengambil napas pada tempat yang diajarkan. Imalah, isymam, tashil, dan bacaan gharib lain memerlukan contoh talaqqi karena tidak cukup dipelajari dari tulisan saja."
+      ]}
+    ],
+    summary:["Pilih waqaf yang menjaga makna dan ibtida yang membentuk kalimat utuh.","Kenali fungsi tanda waqaf pada edisi mushaf yang digunakan.","Saktah dan bacaan gharib dipelajari lewat contoh guru, bukan perkiraan sendiri."],
+    references:[{id:"tajwid",note:"Bagian 4 membahas waqaf dan ibtida; bagian 5 memuat hamzah dan bacaan lanjutan."}],
     objectives: [
       "Mengenal 4 jenis Waqaf Ikhtiyari (Tamm, Kafi, Hasan, Qabih) dan cara Ibtida' yang tepat.",
       "Memahami seluruh tanda waqaf pada mushaf (م، لا، ج، صلى، قلى، ۛ ۛ).",

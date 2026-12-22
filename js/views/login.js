@@ -2,6 +2,7 @@ import { icon } from "../icons.js";
 import { getState } from "../store.js";
 import { loginToGas } from "../api.js";
 import { esc } from "../ui.js";
+import { LEARNING_REFERENCES } from "../references.js";
 
 export function renderLogin(container) {
   const { gasUrl } = getState();
@@ -41,6 +42,23 @@ export function renderLogin(container) {
             <div id="login-error" role="alert" style="display:none; color:var(--jali); font-size:13px; margin:8px 0 14px;"></div>
             <button type="submit" class="btn btn-primary" id="btn-login" style="width:100%; justify-content:center;">Masuk</button>
           </form>
+          <section class="login-references" aria-labelledby="login-references-title">
+            <div class="row-between" style="gap:10px; align-items:flex-start;">
+              <div>
+                <h3 id="login-references-title">Sumber utama &amp; rujukan</h3>
+                <p>Buku yang dapat dibuka siswa dikelola oleh Admin.</p>
+              </div>
+              <span class="badge badge-primary">${LEARNING_REFERENCES.length} sumber</span>
+            </div>
+            <ul class="login-reference-list">
+              ${LEARNING_REFERENCES.map((source) => `
+                <li>
+                  <span class="login-reference-scope">${esc(source.scope)}</span>
+                  <a href="${esc(source.href)}" target="_blank" rel="noopener noreferrer">${esc(source.title)} ↗</a>
+                  <span>${esc(source.credit)}</span>
+                </li>`).join("")}
+            </ul>
+          </section>
           <div style="margin-top:18px; color:var(--text-muted); font-size:11px; overflow-wrap:anywhere;">Backend: ${esc(new URL(gasUrl).host)}</div>
         </section>
       </div>

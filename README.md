@@ -4,7 +4,7 @@ Aplikasi web e-learning Tahsin & Tahfidz berbasis **Google Drive + Serverless (G
 
 ## Fitur Utama
 - **4 Peran Pengguna**: **Admin**, **Guru**, **Siswa**, dan **Orang Tua / Wali**.
-- **Buku PDF Sumber Asli (`books/`)**: Langsung merender 8 file PDF asli dari folder Google Drive `Buku ajar` (*Buku Iqro' 1–6*, *Materi UMMI Jilid 1–6*, dan *The_Holy_Quran.pdf*) via `PDF.js`, dilengkapi:
+- **Buku PDF Sumber Asli (`books/`)**: Merender PDF Iqro', UMMI, mushaf Al-Qur'an, serta dua rujukan lokal Makhraj dan Tajwid melalui `PDF.js`. Admin mengatur buku yang terlihat siswa dan wali. Buku UMMI tersedia sebagai opsi pengelola, tetapi disembunyikan secara default sampai izin lembaga diperoleh. Fitur pembaca meliputi:
   - **Putar Halaman** (`↺ -90°` / `↻ +90°`), **Zoom**, **Loncat Halaman langsung**, **Pencarian Teks/Halaman PDF**, dan pintasan **Halaman Ber-Anotasi**.
 - **Multi-Kesalahan dalam 1 Pin + Voice Note Opsional**: Dalam 1 titik/kata, guru bisa memilih beberapa kesalahan sekaligus lintas kategori (*Lahn Jali*, *Lahn Khafi*, *Lazim/Tahfidz*) beserta contoh rekaman suara ringan.
 - **Alur Pembelajaran (8 tahap SOP)**: Salam dan overview pertemuan sebelumnya -> Doa -> Apersepsi dan pilihan satu/beberapa mode -> Tahsin -> Tahfidz -> Materi Tajwid -> Evaluasi dan Apresiasi -> Penutupan.
@@ -31,9 +31,12 @@ Login memakai email dan kata sandi. Akun nyata dibuat pada sheet `Users`; kata s
 
 Setelah mengubah `gas-backend/Code.gs`, jalankan `setupWorkspace()` jika ada perubahan skema, lalu terbitkan versi baru di Deploy -> Manage deployments -> Edit -> New version. Notifikasi keluar fullscreen memerlukan versi Code.gs yang memuat aksi `reportFullscreenExit`. Operasi akun dan data memerlukan token sesi; `ping`, daftar buku, dan PDF dapat diakses tanpa login.
 
+Di halaman Admin → Buku, sakelar **Akses siswa** mengatur ketersediaan buku untuk seluruh akun siswa dan wali. Pengaturan ini disimpan di Script Properties Apps Script dan dimuat saat akun masuk. Backend harus memuat aksi `getStudentBookAccess` dan `setStudentBookAccess` dari `gas-backend/Code.gs`, lalu diterbitkan sebagai versi baru. UMMI tetap dapat dipilih di halaman Admin setelah izin lembaga diperoleh.
+
 ## Modul Tajwid dan laporan perkembangan
 
-- **Siswa → Modul Tajwid**. Kerjakan tes awal (8 soal), pelajari 8 bab, tandai materi yang sudah dibaca, lalu kerjakan ulangan (5 soal per bab) dan ujian akhir (16 soal). Semua bab bisa dibuka kapan saja. Untuk akun yang telah mengikuti tes awal, latihan tes awal tidak mengubah nilai pertama. Ulangan dan ujian akhir menggunakan nilai terbaru. KKM 75.
+- **Siswa → Modul Tajwid**. Kerjakan tes awal (8 soal), pelajari delapan bab dengan uraian tambahan, contoh, latihan bersama guru, ringkasan akhir, dan rujukan tiap bab, lalu kerjakan ulangan (5 soal per bab) serta ujian akhir (16 soal). Materi merujuk `books/Makhraj.pdf` untuk makhraj dan sifat huruf serta `books/Tajwid.pdf` untuk hukum bacaan, mad, dan waqaf. Semua bab bisa dibuka kapan saja. Untuk akun yang telah mengikuti tes awal, latihan tes awal tidak mengubah nilai pertama. Ulangan dan ujian akhir menggunakan nilai terbaru. KKM 75.
+- **Halaman masuk → Sumber utama & rujukan**. Menampilkan mushaf, buku Iqro', PDF Makhraj dan Tajwid, serta karya yang dikutip dalam kedua PDF tersebut. Buku UMMI tidak dicantumkan sebagai rujukan pembelajaran sebelum izin lembaga diperoleh.
 - **Guru -> Ruang Sesi Belajar**. Jalankan SOP delapan tahap. Di Apersepsi, pilih Tahsin, Tahfidz, dan/atau Materi Tajwid. Pada tahap PDF guru dapat memilih apakah anotasi ditampilkan di layar siswa. Pilihan Tahsin dan Tahfidz diproses berurutan; Tahap Tajwid memuat pembahasan dan praktik lisan.
 - **Siswa -> Ikuti Layar Guru**. Sesi tersinkron antarperangkat melalui Apps Script. Ketuk tombol Masuk Fullscreen saat bergabung; navigasi aplikasi dikunci ke sesi guru. Jika siswa keluar dari fullscreen, guru menerima notifikasi.
 - **Guru, siswa, wali → Laporan Perkembangan**. Pilih siswa yang terhubung bila perlu. Gunakan *Cetak / Simpan PDF* untuk mencetak atau menyimpan salinan.

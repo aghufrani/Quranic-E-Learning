@@ -196,6 +196,7 @@ function createDefaultState() {
     authUserId: null,
     driveConfig: structuredClone(DRIVE_CONFIG),
     books: structuredClone(INITIAL_BOOKS),
+    studentBookAccess: Object.fromEntries(INITIAL_BOOKS.map((book) => [book.id, !/^book_ummi_/i.test(book.id)])),
     sop: structuredClone(INITIAL_SOP),
     errorTemplates: structuredClone(INITIAL_ERROR_TEMPLATES),
     schedules: [],
@@ -223,11 +224,19 @@ function loadState() {
     // A persisted demo identity is never accepted as a signed-in account.
     merged.authUserId = merged.authToken ? (parsed.authUserId || parsed.currentUserId || null) : null;
     merged.currentUserId = null;
+    merged.studentBookAccess = {
+      ...Object.fromEntries(INITIAL_BOOKS.map((book) => [book.id, !/^book_ummi_/i.test(book.id)])),
+      ...(parsed.studentBookAccess && typeof parsed.studentBookAccess === "object" ? parsed.studentBookAccess : {}),
+    };
     // Ensure book metadata (such as real pageCount & localPdfPath) stays up-to-date
     if (Array.isArray(merged.books)) {
       merged.books = merged.books.map((b) => {
         const seedBook = INITIAL_BOOKS.find((sb) => sb.id === b.id);
         return seedBook ? { ...seedBook, ...b, pageCount: seedBook.pageCount } : b;
+      });
+      const knownBookIds = new Set(merged.books.map((book) => book.id));
+      INITIAL_BOOKS.forEach((book) => {
+        if (!knownBookIds.has(book.id)) merged.books.push(structuredClone(book));
       });
     }
     return merged;
@@ -345,6 +354,21 @@ export function getUserById(id) {
 
 export function getBookById(id) {
   return state.books.find((b) => b.id === id) || state.books[0];
+}
+
+export function isBookAvailableToStudents(bookOrId) {
+  const book = typeof bookOrId === "string"
+    ? state.books.find((entry) => entry.id === bookOrId)
+    : bookOrId;
+  const id = typeof bookOrId === "string" ? bookOrId : book?.id;
+  if (!id) return false;
+  if (typeof state.studentBookAccess?.[id] === "boolean") return state.studentBookAccess[id];
+  const metadata = `${id} ${book?.title || ""} ${book?.fileName || ""}`;
+  return !/^book_ummi_/i.test(id) && !/(?:^|[^a-z])ummi(?:[^a-z]|$)/i.test(metadata);
+}
+
+export function getBooksAvailableToStudents() {
+  return state.books.filter(isBookAvailableToStudents);
 }
 
 export function getStudentsForTeacher(teacherId) {

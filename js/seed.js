@@ -97,6 +97,26 @@ export const INITIAL_BOOKS = [
     pageCount: 569,
     defaultRotation: 0,
   },
+  {
+    id: "book_makhraj",
+    title: "Makharijul Huruf dan Sifat-Sifatnya",
+    fileName: "Makhraj.pdf",
+    localPdfPath: "./books/Makhraj.pdf",
+    category: "tajwid",
+    size: "5.1 MB",
+    pageCount: 41,
+    defaultRotation: 0,
+  },
+  {
+    id: "book_tajwid",
+    title: "Catatan Tajwid Sederhana nan Praktis",
+    fileName: "Tajwid.pdf",
+    localPdfPath: "./books/Tajwid.pdf",
+    category: "tajwid",
+    size: "0.9 MB",
+    pageCount: 52,
+    defaultRotation: 0,
+  },
 ];
 
 export const INITIAL_SOP = {
