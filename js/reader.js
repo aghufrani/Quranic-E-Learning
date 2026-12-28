@@ -1,3 +1,4 @@
+import { sendPreview } from "./liveBoard.js";
 import { readerHeader, readerDock } from "./readerControls.js";
 import { pageWords, verseLinks, wordAt, toggleGroup, maskMarkup, pagePoint } from "./mushafMask.js";
 import { icon } from "./icons.js";
@@ -209,12 +210,21 @@ export function mountInteractiveReader(
 
   container.classList.add("reader-shell");
   const $ = selector => container.querySelector(selector);
-  const data = () => getPageAnnotations(studentId, local.bookId, local.page);
+  let board = null;
+  let lastPreview = 0;
+  const activeBoard = () => followTeacherMode && board?.book === local.bookId && board?.page === local.page ? board : null;
+  const data = () => {
+    const stored = getPageAnnotations(studentId,local.bookId,local.page);
+    const overlay = activeBoard()?.data;
+    if (!overlay) return stored;
+    return {...overlay,pins:overlay.pins.map(pin=>({...pin,
+      audioDataUrl:stored.pins?.find(p=>p.id===pin.id)?.audioDataUrl || null}))};
+  };
   const calibrated = () => local.bookId === "book_quran";
   const maskTools = ["word", "ayah", "blur"];
   if (maskTools.includes(local.tool) && !calibrated()) local.tool = "pan";
   let cached = null;
-  const annotationLoads = new Set();
+  const annotationLoads = new Map();
   let renderTask = null;
   let localDoc = null;
   container.disposeReader = () => {
@@ -276,10 +286,17 @@ export function mountInteractiveReader(
       }
     });
     if (savedSnapshot) {
-      saveAnnotationToDrive(studentId, local.bookId, local.page, savedSnapshot);
+      const activeId = getState().activeSession?.id;
+      const writes = [saveAnnotationToDrive(studentId, local.bookId, local.page, savedSnapshot)];
       for (const part of linked) {
-        saveAnnotationToDrive(studentId,local.bookId,part.page,getPageAnnotations(studentId,local.bookId,part.page));
+        writes.push(saveAnnotationToDrive(studentId,local.bookId,part.page,getPageAnnotations(studentId,local.bookId,part.page)));
       }
+      Promise.all(writes).then(results => {
+        const active = getState().activeSession;
+        if (!editable || !activeId || active?.id !== activeId || active.studentId !== studentId ||
+            !results.some(result => result.ok && !result.local)) return;
+        updateStateQuiet(s => { s.activeSession.annotationRevision = Date.now(); });
+      });
     }
   }
 
@@ -527,7 +544,7 @@ export function mountInteractiveReader(
 
   // Tap-to-Edit Pin Modal: edit multi-error templates, detail note, per-pin voice note, or delete pin!
   function openEditPinModal(pinId) {
-    const pageData = getPageAnnotations(studentId, local.bookId, local.page);
+    const pageData = data();
     const pin = (pageData.pins || []).find((p) => p.id === pinId);
     if (!pin) return;
 
@@ -795,7 +812,7 @@ export function mountInteractiveReader(
   }
 
   function hiddenWords() {
-    const teacherAllowsAnnotations = !followTeacherMode || getState().activeSession?.showAnnotationsOnStudent !== false;
+    const teacherAllowsAnnotations = activeBoard()?.visible ?? (!followTeacherMode || getState().activeSession?.showAnnotationsOnStudent !== false);
     return editable || (followTeacherMode && teacherAllowsAnnotations) ? data().wordMask || [] : local.practice.get(local.page) || [];
   }
 
@@ -895,14 +912,9 @@ export function mountInteractiveReader(
       if (nextBtn) nextBtn.disabled = local.page >= doc.numPages;
       if (next10Btn) next10Btn.disabled = local.page >= doc.numPages;
 
-      const [pdfPage, words] = await Promise.all([
-        doc.getPage(local.page), calibrated() ? pageWords(doc, local.page) : []
-      ]);
+      const page = local.page;
+      const pdfPage = await doc.getPage(page);
       if (seq !== local.renderSeq || !container.isConnected) return;
-      const links = await verseLinks(doc,local.page,words,pageRange);
-      if (seq !== local.renderSeq || !container.isConnected) return;
-      local.words = words;
-      local.links = links;
       const base = pdfPage.getViewport({scale:1});
       local.pageRatio = base.width/base.height;
       layoutPage();
@@ -912,8 +924,15 @@ export function mountInteractiveReader(
       canvas.width = Math.round(viewport.width);
       canvas.height = Math.round(viewport.height);
       renderTask = pdfPage.render({canvasContext:canvas.getContext("2d"), viewport});
-      await renderTask.promise;
+      // Render and resolve verse boundaries concurrently, then reveal the masked page.
+      const index = async () => {
+        const words = calibrated() ? await pageWords(doc, page) : [];
+        return { words, links: await verseLinks(doc, page, words, pageRange) };
+      };
+      const [, mapping] = await Promise.all([renderTask.promise, index()]);
       if (seq !== local.renderSeq || !container.isConnected) return;
+      local.words = mapping.words;
+      local.links = mapping.links;
       renderTask = null;
       pdfPage.cleanup();
       cached = canvas;
@@ -949,15 +968,16 @@ export function mountInteractiveReader(
     const book = currentBook();
     const annotationKey = getAnnotationKey(studentId, local.bookId, local.page);
     if (!editable && studentId && isGasConnected() && !annotationLoads.has(annotationKey)) {
-      annotationLoads.add(annotationKey);
+      const request = {};
+      annotationLoads.set(annotationKey, request);
       fetchAnnotationFromDrive(studentId, local.bookId, local.page).then((remoteData) => {
-        if (!remoteData || !container.isConnected) return;
+        if (annotationLoads.get(annotationKey) !== request || !remoteData || !container.isConnected) return;
         updateStateQuiet((current) => { current.annotations[annotationKey] = remoteData; });
         if (local.bookId + ":" + local.page === previousKey) render();
       }).catch((error) => console.warn("Gagal memuat anotasi GAS:", error));
     }
-    const annotationsVisible = !followTeacherMode || state.activeSession?.showAnnotationsOnStudent !== false;
-    const pageData = getPageAnnotations(studentId, local.bookId, local.page);
+    const annotationsVisible = activeBoard()?.visible ?? (!followTeacherMode || state.activeSession?.showAnnotationsOnStudent !== false);
+    const pageData = data();
     const pins = annotationsVisible ? pageData.pins || [] : [];
     const strokes = annotationsVisible ? pageData.strokes || [] : [];
     const blurRegions = annotationsVisible ? pageData.blurRegions || [] : [];
@@ -965,7 +985,7 @@ export function mountInteractiveReader(
     const rot = currentRotation();
 
     const pinsVisible = followTeacherMode
-      ? !Boolean(state.activeSession?.hidePins)
+      ? !(activeBoard()?.hidden ?? Boolean(state.activeSession?.hidePins))
       : !local.hidePins;
 
     const showAyatBlurTools = !followTeacherMode && (editable || calibrated());
@@ -1817,12 +1837,18 @@ export function mountInteractiveReader(
         const last = local.activePoints[local.activePoints.length - 1];
         if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.35) {
           local.activePoints.push(pt);
+          if (editable && performance.now()-lastPreview >= 80) {
+            lastPreview = performance.now();
+            sendPreview(sessionId,local.bookId,local.page,[local.tool,local.color,
+              local.activePoints.slice(-600).map(p=>[Math.round(p.x*100),Math.round(p.y*100)])]);
+          }
           livePath.setAttribute("d", livePath.getAttribute("d")+` L ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`);
         }
       });
 
       const finishPointer = (e) => {
         if (pointer !== e.pointerId) return;
+        if (editable && local.isDrawing) sendPreview(sessionId,local.bookId,local.page,null);
         pointer = null;
         if (e.type === "pointercancel" || e.type === "lostpointercapture") {
           local.blurDragStart = null;
@@ -1894,7 +1920,27 @@ export function mountInteractiveReader(
   render();
 
   return {
+    setBoard(next) {
+      if (!followTeacherMode || next===board || !container.isConnected) return;
+      board=next;
+      render();
+    },
+    showDraft(stroke) {
+      const path=$("#live-stroke-path");
+      if (!path || !followTeacherMode) return;
+      path.removeAttribute("d");
+      if (!stroke || activeBoard()?.visible===false) return;
+      const [tool,color,points]=stroke;
+      path.setAttribute("stroke", /^#[0-9a-f]{3,8}$/i.test(color)?color:"#ef4444");
+      path.setAttribute("stroke-width",tool==="highlighter"?"3.2":"0.7");
+      path.setAttribute("stroke-opacity",tool==="highlighter"?"0.34":"0.9");
+      path.setAttribute("d",points.map(([x,y],i)=>(i?"L":"M")+(x/100)+" "+(y/100)).join(" "));
+    },
+    pageReady(book, page) {
+      return container.isConnected && local.bookId === book && local.page === page && local.pdfStatus === "ready" && $("#pdf-loading-overlay")?.style.display === "none";
+    },
     setContext(newBookId, newPage, newMode) {
+      if (board && (board.book !== newBookId || board.page !== newPage)) board=null;
       if (newBookId && newBookId !== local.bookId) {
         local.bookId = newBookId;
         localDoc = null;

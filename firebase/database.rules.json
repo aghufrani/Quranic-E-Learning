@@ -1,0 +1,67 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "liveSessions": {
+      "$session": {
+        "state": {
+          ".read": "auth != null && auth.token.roomId === $session && auth.token.roomUntil > now && (auth.token.lessonRole === 'guru' || auth.token.lessonRole === 'siswa')",
+          ".write": "auth != null && auth.token.roomId === $session && auth.token.roomUntil > now && auth.token.lessonRole === 'guru' && newData.exists()",
+          ".validate": "newData.hasChildren([\"pageVersion\",\"revision\",\"page\",\"currentStep\",\"bookId\",\"mode\"]) && (!data.exists() || newData.child('revision').val() > data.child('revision').val())",
+          "revision": {
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() % 1 === 0"
+          },
+          "page": {
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() % 1 === 0"
+          },
+          "currentStep": {
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() % 1 === 0 && newData.val() <= 8"
+          },
+          "bookId": {
+            ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+          },
+          "mode": {
+            ".validate": "newData.val() === 'tahsin' || newData.val() === 'tahfidz' || newData.val() === 'tajwid'"
+          },
+          "$other": {
+            ".validate": false
+          },
+          "pageVersion": {
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() % 1 === 0"
+          }
+        },
+        "ack": {
+          ".read": "auth != null && auth.token.roomId === $session && auth.token.roomUntil > now && auth.token.lessonRole === 'guru'",
+          ".write": "auth != null && auth.token.roomId === $session && auth.token.roomUntil > now && auth.token.lessonRole === 'siswa' && newData.exists()",
+          ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() % 1 === 0 && newData.val() === data.parent().child('state/revision').val()"
+        },
+        ".write": "auth != null && auth.token.roomId === $session && auth.token.roomUntil > now && auth.token.lessonRole === 'guru' && auth.uid === 'guru_' + $session && $session.beginsWith('probe_') && !newData.exists()",
+        "board": {
+          ".read": "auth != null && auth.token.roomId === $session && auth.token.roomUntil > now && auth.token.lessonRole === 'siswa'",
+          ".write": "auth != null && auth.token.roomId === $session && auth.token.roomUntil > now && auth.token.lessonRole === 'guru' && newData.exists()",
+          ".validate": "newData.hasChildren(['context','ink','pins','masks'])",
+          "context": {
+            ".validate": "newData.isString() && newData.val().length <= 512"
+          },
+          "ink": {
+            ".validate": "newData.isString() && newData.val().length <= 65536"
+          },
+          "pins": {
+            ".validate": "newData.isString() && newData.val().length <= 32768"
+          },
+          "masks": {
+            ".validate": "newData.isString() && newData.val().length <= 16384"
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "draft": {
+          ".read": "auth != null && auth.token.roomId === $session && auth.token.roomUntil > now && auth.token.lessonRole === 'siswa'",
+          ".write": "auth != null && auth.token.roomId === $session && auth.token.roomUntil > now && auth.token.lessonRole === 'guru'",
+          ".validate": "newData.isString() && newData.val().length <= 16000"
+        }
+      }
+    }
+  }
+}

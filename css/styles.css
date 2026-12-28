@@ -1923,3 +1923,9 @@ table.table {
   .tj td,.tj th { padding:5px; font-size:11px }
   .tj .no-print { display:none }
 }
+
+.tj-material details, .tj-review { border-top: 1px solid #dbe6e2; }
+.tj-material summary, .tj-review > summary { cursor: pointer; font-weight: 700; padding: 1rem 0; }
+.tj-material p { line-height: 1.85; margin-bottom: 1rem; }
+.tj-material img { display: block; width: 100%; max-width: 760px; margin: 0 auto 1rem; border-radius: 10px; }
+.tj-review > summary { padding-inline: 1rem; }

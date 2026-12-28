@@ -1,3 +1,5 @@
+import { syncFastPage, preserveFastPage } from "./firebaseLive.js";
+import { flushArchives } from "./archives.js";
 // Main Application Shell, Router, Sidebar Navigation & Quick Role Switcher
 import { leaveReader } from "./reader.js?v=focus-controls-20261222";
 import { icon } from "./icons.js";
@@ -160,10 +162,12 @@ function showLiveSyncStatus(message, error = false) {
 }
 
 function queueLivePublish(session, force = false) {
-  pendingLiveSession = session ? structuredClone(session) : null;
-  pendingLiveHeartbeat = force;
-  clearTimeout(livePublishTimer);
+  const { proofImageUrl, fullRecitationAudioUrl, summaryAudioUrl, ...live } = session;
+  pendingLiveSession = structuredClone(live);
+  pendingLiveHeartbeat ||= force;
+  if (livePublishTimer) return;
   livePublishTimer = setTimeout(async () => {
+    livePublishTimer = null;
     if (publishingLiveSession || !pendingLiveSession) return;
     publishingLiveSession = true;
     try {
@@ -180,43 +184,37 @@ function queueLivePublish(session, force = false) {
         const serialized = JSON.stringify(next);
         if (serialized === lastPublishedSession && !forceHeartbeat) continue;
         await publishActiveSession(next);
+        if (getState().activeSession?.id === next.id) syncFastPage(getState(), getCurrentUser(), true);
         lastPublishedSession = serialized;
-        showLiveSyncStatus("Sesi tersinkron");
+        showLiveSyncStatus("Perubahan diterima server");
       }
     } catch (error) {
       showLiveSyncStatus(`Sinkronisasi gagal: ${error.message}`, true);
       console.error("Sinkronisasi sesi guru gagal:", error);
     } finally {
       publishingLiveSession = false;
+      if (pendingLiveSession) queueLivePublish(pendingLiveSession);
     }
-  }, 350);
+  }, 80);
 }
 
 function queueLiveClear(studentId, sessionId) {
-  pendingLiveSession = { operation:"clear", studentId, sessionId };
-  clearTimeout(livePublishTimer);
-  livePublishTimer = setTimeout(() => {
-    if (publishingLiveSession) return;
-    publishingLiveSession = true;
-    const operation = pendingLiveSession;
-    pendingLiveSession = null;
-    Promise.resolve(operation && operation.operation === "clear" ? clearActiveSession(operation.studentId, operation.sessionId) : null)
-      .catch((error) => console.warn("Gagal mengakhiri sesi remote:", error))
-      .finally(() => { lastPublishedSession = ""; publishingLiveSession = false; });
-  }, 350);
+  queueLivePublish({ operation:"clear", studentId, sessionId });
 }
 
 function pollStudentLiveSession() {
   if (livePollInFlight) return;
   livePollInFlight = true;
-  fetchActiveSession()
+  const token = getState().authToken;
+  return fetchActiveSession(token)
     .then((remote) => {
+      if (token !== getState().authToken) return;
       const current = getState().activeSession;
       showLiveSyncStatus(remote ? "Mengikuti sesi guru" : "Menunggu sesi guru");
       if ((remote?.id || null) === (current?.id || null) && (remote?.remoteUpdatedAt || "") === (current?.remoteUpdatedAt || "")) return;
       updateStateRemote((state) => {
         const wasActive = Boolean(state.activeSession?.studentId === state.currentUserId);
-        state.activeSession = remote;
+        state.activeSession = preserveFastPage(remote);
         if (remote?.studentId === state.currentUserId) state.activeRoute = "live";
         else if (wasActive && state.activeRoute === "live") state.activeRoute = "dashboard";
       });
@@ -227,8 +225,9 @@ function pollStudentLiveSession() {
 
 function syncSessionAcrossDevices(state) {
   const user = state.users.find((entry) => entry.id === state.currentUserId);
+  syncFastPage(state, user);
   if (!user || !state.authToken) {
-    clearInterval(livePollTimer); livePollTimer = null;
+    clearTimeout(livePollTimer); livePollTimer = null;
     clearInterval(teacherFocusPollTimer); teacherFocusPollTimer = null;
     clearInterval(liveHeartbeatTimer); liveHeartbeatTimer = null;
     clearTimeout(livePublishTimer); livePublishTimer = null;
@@ -236,7 +235,7 @@ function syncSessionAcrossDevices(state) {
     return;
   }
   if (user.role === "guru") {
-    clearInterval(livePollTimer); livePollTimer = null;
+    clearTimeout(livePollTimer); livePollTimer = null;
     const active = state.activeSession?.teacherId === user.id ? state.activeSession : null;
     if (active) {
       if (teacherSessionId !== active.id) {
@@ -273,10 +272,17 @@ function syncSessionAcrossDevices(state) {
   clearInterval(liveHeartbeatTimer); liveHeartbeatTimer = null;
   clearInterval(teacherFocusPollTimer); teacherFocusPollTimer = null;
   if (user.role === "siswa" && !livePollTimer) {
-    pollStudentLiveSession();
-    livePollTimer = setInterval(pollStudentLiveSession, 2500);
+    const tick = async () => {
+      const timer = livePollTimer;
+      const start = Date.now();
+      await pollStudentLiveSession();
+      if (timer !== livePollTimer) return;
+      const interval = getState().activeSession ? 1200 : 2500;
+      livePollTimer = setTimeout(tick, Math.max(300, interval - (Date.now() - start)));
+    };
+    livePollTimer = setTimeout(tick, 0);
   } else if (user.role !== "siswa") {
-    clearInterval(livePollTimer); livePollTimer = null;
+    clearTimeout(livePollTimer); livePollTimer = null;
   }
 }
 function renderApp(_, remote = false) {
@@ -399,6 +405,7 @@ function renderApp(_, remote = false) {
           </div>
 
           <div class="row" style="gap:8px;">
+            ${user.role === "guru" && hasTeacherSession ? `<span hidden class="badge badge-neutral" id="page-receipt" aria-live="polite"></span>` : ""}
             ${user.role === "guru" && hasTeacherSession || user.role === "siswa" && currentRoute === "live" ? `<span class="badge badge-neutral" id="live-sync-state">${liveSyncError ? esc(liveSyncError) : "Menghubungkan sesi…"}</span>` : ""}
             ${
               hasTeacherSession
@@ -453,7 +460,14 @@ function renderApp(_, remote = false) {
 }
 
 subscribe(renderApp);
-subscribe(syncSessionAcrossDevices);
+subscribe(syncSessionAcrossDevices, true);
 renderApp();
-restoreGasSession();
+let archiveToken = null;
+subscribe(state => {
+  if (archiveToken === state.authToken) return;
+  archiveToken = state.authToken;
+  if (archiveToken) void flushArchives();
+});
+window.addEventListener("online", flushArchives);
+restoreGasSession().then(() => { archiveToken = getState().authToken; void flushArchives(); });
 syncSessionAcrossDevices(getState());

@@ -1,3 +1,4 @@
+import { TAJWID_CHAPTERS as visualChapters } from "../tajwidCurriculum.js";
 // Teacher Dashboard (All Assigned Students) & Guided 8-Step Session Workspace
 // Includes: External meeting channel note, real PDF.js reader, multi-error summary,
 // smart progression recommendation, contextual student appreciation, and Doa Khotmil Qur'an.
@@ -35,7 +36,8 @@ import {
   updateStateQuiet,
   updateStateRemote,
 } from "../store.js";
-import { saveAnnotationToDrive, saveSessionToDrive, uploadAudioToDrive, uploadProofImageToDrive } from "../api.js";
+import { stageArchive, flushArchives } from "../archives.js";
+import { saveAnnotationToDrive, uploadAudioToDrive } from "../api.js";
 import {
   buildAyahOptionsHtml,
   buildPageOptionsHtml,
@@ -165,8 +167,8 @@ function startSessionForStudent(teacher, student) {
   const studentBooks = getBooksAvailableToStudents();
   const tahsinBooks = studentBooks.filter((book) => book.category === "tahsin" || book.category === "both");
   const quranAvailable = studentBooks.some((book) => book.id === "book_quran");
-  const tajwidBookAvailable = studentBooks.some((book) => book.category === "tajwid");
-  if (!tahsinBooks.length && !quranAvailable && !tajwidBookAvailable) {
+  const tajwidModuleAvailable = visualChapters.length > 0;
+  if (!tahsinBooks.length && !quranAvailable && !tajwidModuleAvailable) {
     showToast("Admin belum membuka buku ajar untuk siswa ini.");
     return;
   }
@@ -213,7 +215,7 @@ function startSessionForStudent(teacher, student) {
     ...(tahsinBooks.length || quranAvailable ? ["tahsin"] : []),
     ...(quranAvailable ? ["tahfidz"] : []),
   ];
-  if (!selectedModules.length && studentBooks.some((book) => book.category === "tajwid")) selectedModules.push("tajwid");
+  if (!selectedModules.length && tajwidModuleAvailable) selectedModules.push("tajwid");
 
   const nowIso = new Date().toISOString();
   const previousSession = getStudentSessions(student.id)[0] || null;
@@ -881,7 +883,7 @@ function renderStep3ModeSetup(container, active, setStep) {
   const availableBooks = getBooksAvailableToStudents();
   const availableTahsinBooks = availableBooks.filter((book) => book.category === "tahsin" || book.category === "both");
   const quranAvailable = availableBooks.some((book) => book.id === "book_quran");
-  const tajwidAvailable = availableBooks.some((book) => book.category === "tajwid");
+  const tajwidAvailable = visualChapters.length > 0;
   if (!isBookAvailableToStudents(active.modules.tahsin.bookId) && availableTahsinBooks.length) {
     const replacement = availableTahsinBooks[0];
     active.modules.tahsin.bookId = replacement.id;
@@ -909,7 +911,7 @@ function renderStep3ModeSetup(container, active, setStep) {
     {
       key: "tajwid",
       title: "Materi Tajwid",
-      desc: "Bahas kaidah tajwid, contoh bacaan, dan praktik lisan dengan PDF rujukan.",
+      desc: "Bahas kaidah tajwid, contoh bacaan, dan praktik lisan dengan modul visual.",
       available: tajwidAvailable,
     },
   ];
@@ -2254,7 +2256,7 @@ function renderStep6Closing(container, active, setStep) {
   });
 
   container.querySelector("#btn-step6-prev")?.addEventListener("click", () => setStep(7));
-  container.querySelector("#btn-stop-session")?.addEventListener("click", () => {
+  container.querySelector("#btn-stop-session")?.addEventListener("click", async (event) => {
     const s = getState();
     const cur = s.activeSession;
     if (!cur) return;
@@ -2357,6 +2359,16 @@ function renderStep6Closing(container, active, setStep) {
       proofImageUrl: cur.proofImageUrl || null,
     };
 
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await stageArchive(completedSession);
+    } catch {
+      button.disabled = false;
+      showToast("Arsip lokal gagal disimpan. Periksa akun dan ruang penyimpanan sebelum menutup sesi.");
+      return;
+    }
+    if (getState().activeSession?.id !== cur.id) { void flushArchives(); return; }
     updateState((st) => {
       st.sessions.unshift(completedSession);
       const stu = st.users.find((u) => u.id === cur.studentId);
@@ -2396,30 +2408,8 @@ function renderStep6Closing(container, active, setStep) {
     });
 
     if (completedSession.tajwidOral) syncTajwid(cur.studentId);
-    saveSessionToDrive(completedSession);
-    if (completedSession.fullRecitationAudioUrl) {
-      uploadAudioToDrive(
-        completedSession.studentId,
-        `${completedSession.id}_full.wav`,
-        completedSession.fullRecitationAudioUrl
-      );
-    }
-    if (completedSession.summaryAudioUrl) {
-      uploadAudioToDrive(
-        completedSession.studentId,
-        `${completedSession.id}_note.wav`,
-        completedSession.summaryAudioUrl
-      );
-    }
-    if (completedSession.proofImageUrl) {
-      uploadProofImageToDrive(
-        completedSession.studentId,
-        `${completedSession.id}_proof.jpg`,
-        completedSession.proofImageUrl
-      );
-    }
-
-    showToast("Sesi selesai! Apresiasi, saran lanjut & anotasi PDF telah diterbitkan.");
+    showToast("Sesi selesai. Laporan tersimpan di perangkat dan menunggu konfirmasi server.");
+    void flushArchives();
   });
 }
 
@@ -2551,12 +2541,21 @@ function openPostSessionDetailModal(sessionId) {
       };
 
       root.querySelector("#post-sess-cancel")?.addEventListener("click", teardown);
-      root.querySelector("#post-sess-save")?.addEventListener("click", () => {
+      root.querySelector("#post-sess-save")?.addEventListener("click", async (event) => {
         const newAppreciation = root.querySelector("#post-sess-appreciation")?.value.trim() || "";
         const newNote = root.querySelector("#post-sess-note")?.value.trim() || "";
         const newTarget = root.querySelector("#post-sess-target")?.value.trim() || "";
 
-        let updatedSess = null;
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await stageArchive({...sess, appreciation:newAppreciation, teacherNote:newNote,
+            nextTarget:newTarget, summaryAudioUrl:summaryAudio, proofImageUrl:proofImage});
+        } catch {
+          button.disabled = false;
+          showToast("Gagal menyimpan perubahan lokal. Periksa akun dan ruang penyimpanan.");
+          return;
+        }
         updateState((st) => {
           // Update each pin's note & voice note
           sessionPins.forEach((p) => {
@@ -2579,21 +2578,13 @@ function openPostSessionDetailModal(sessionId) {
             targetSess.nextTarget = newTarget;
             targetSess.summaryAudioUrl = summaryAudio;
             targetSess.proofImageUrl = proofImage;
-            updatedSess = targetSess;
+
           }
         });
 
-        if (updatedSess) {
-          saveSessionToDrive(updatedSess);
-          if (summaryAudio) {
-            uploadAudioToDrive(sess.studentId, `${sess.id}_note.wav`, summaryAudio);
-          }
-          if (proofImage) {
-            uploadProofImageToDrive(sess.studentId, `${sess.id}_proof.jpg`, proofImage);
-          }
-        }
         teardown();
-        showToast("Detail komentar & rekaman pasca-sesi tersimpan!");
+        showToast("Perubahan laporan tersimpan di perangkat.");
+        void flushArchives();
       });
     },
   });

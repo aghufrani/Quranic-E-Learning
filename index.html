@@ -8,16 +8,35 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
-    rel="stylesheet"
+    rel="stylesheet" media="print" onload="this.media='all'"
   />
   <link rel="stylesheet" href="./css/styles.css" />
   <link rel="stylesheet" href="./css/mobile.css" />
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app"><p style="padding:2rem;text-align:center" role="status">Memuat Quranic E-Learning?</p></div>
   <div id="modal-root"></div>
   <div id="toast-root" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script>
+    window.loadFailed = function (error) {
+      console.error(error);
+      document.getElementById("app").textContent = location.protocol === "content:"
+        ? "Android hanya membuka satu berkas. Gunakan index.html dari paket Quranic Android satu berkas atau tautan HTTPS aplikasi."
+        : location.protocol === "file:"
+        ? "Aplikasi gagal dimuat. Ekstrak seluruh ZIP, lalu buka index.html dari folder yang berisi portable, books dan css."
+        : "Aplikasi gagal dimuat. Muat ulang halaman dan periksa kelengkapan file di hosting.";
+    };
+    if (location.protocol === "content:") {
+      window.loadFailed(new Error("Android membuka dokumen terpisah"));
+    } else if (location.protocol === "file:") {
+      const local = document.createElement("script");
+      local.src = "./portable/start.js";
+      local.onerror = window.loadFailed;
+      document.head.append(local);
+    } else {
+      import("./js/app.js").catch(window.loadFailed);
+    }
+  </script>
 </body>
 </html>

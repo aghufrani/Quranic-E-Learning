@@ -23,6 +23,10 @@ async function gasRequest(action, payload = null) {
       }
     : { method: "GET" };
 
+  if (action === "saveActiveSession" || action === "clearActiveSession" || action === "liveToken") {
+    options.signal = AbortSignal.timeout?.(15000);
+  }
+  if (action === "archiveSession") options.signal = AbortSignal.timeout?.(90000);
   const res = await fetch(url, options);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
@@ -32,7 +36,8 @@ async function gasRequest(action, payload = null) {
 
 async function authenticatedGet(action, token) {
   const { gasUrl } = getState();
-  const res = await fetch(`${gasUrl.trim()}?action=${action}&token=${encodeURIComponent(token)}&t=${Date.now()}`);
+  const res = await fetch(`${gasUrl.trim()}?action=${action}&token=${encodeURIComponent(token)}&t=${Date.now()}`,
+    action === "getActiveSession" ? { signal: AbortSignal.timeout?.(10000) } : {});
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || "Gagal memuat data akun.");
@@ -40,32 +45,25 @@ async function authenticatedGet(action, token) {
 }
 
 async function loadAccountData(token) {
-  const [accountData, sessionData] = await Promise.all([
+  async function optional(action) {
+    try {
+      return await authenticatedGet(action, token);
+    } catch (error) {
+      if (String(error.message).includes("tidak dikenal")) return null;
+      throw error;
+    }
+  }
+  const [accountData, sessionData, scheduleData, liveData, accessData] = await Promise.all([
     authenticatedGet("getUsers", token),
     authenticatedGet("getSessions", token),
+    optional("getSchedules"),
+    optional("getActiveSession"),
+    optional("getStudentBookAccess"),
   ]);
-  let schedules = [];
-  try {
-    const scheduleData = await authenticatedGet("getSchedules", token);
-    schedules = scheduleData.schedules || [];
-  } catch (error) {
-    if (!String(error.message).includes("tidak dikenal")) throw error;
-  }
-  let activeSession = null;
-  try {
-    const liveData = await authenticatedGet("getActiveSession", token);
-    activeSession = liveData.record?.session || null;
-    if (activeSession && liveData.record.updatedAt) activeSession.remoteUpdatedAt = liveData.record.updatedAt;
-  } catch (error) {
-    if (!String(error.message).includes("tidak dikenal")) throw error;
-  }
-  let studentBookAccess = null;
-  try {
-    const accessData = await authenticatedGet("getStudentBookAccess", token);
-    studentBookAccess = accessData.access && typeof accessData.access === "object" ? accessData.access : {};
-  } catch (error) {
-    if (!String(error.message).includes("tidak dikenal")) throw error;
-  }
+  const schedules = scheduleData?.schedules || [];
+  const activeSession = liveData?.record?.session || null;
+  if (activeSession && liveData.record.updatedAt) activeSession.remoteUpdatedAt = liveData.record.updatedAt;
+  const studentBookAccess = accessData ? (accessData.access && typeof accessData.access === "object" ? accessData.access : {}) : null;
   return { users: accountData.users || [], sessions: sessionData.sessions || [], schedules, activeSession, studentBookAccess };
 }
 
@@ -165,13 +163,30 @@ export async function logoutFromGas() {
   });
 }
 
+// Only duration and action, no student identifiers or access tokens.
+async function measureLive(action, request) {
+  const start = performance.now();
+  let status = "error";
+  try {
+    const result = await request();
+    status = "ok";
+    return result;
+  } finally {
+    const name = "quranic:" + action + ":" + status;
+    try {
+      if (performance.getEntriesByName(name, "measure").length >= 250) performance.clearMeasures(name);
+      performance.measure(name, {start, end:performance.now()});
+    } catch { /* Older browsers may lack User Timing Level 3. */ }
+  }
+}
+
 export async function fetchActiveSession(token = getState().authToken) {
   const record = await fetchActiveSessionRecord(token);
   return record?.session || null;
 }
 
 export async function fetchActiveSessionRecord(token = getState().authToken) {
-  const data = await authenticatedGet("getActiveSession", token);
+  const data = await measureLive("read", () => authenticatedGet("getActiveSession", token));
   const record = data.record || null;
   const session = record?.session;
   if (session && data.record.updatedAt) session.remoteUpdatedAt = data.record.updatedAt;
@@ -188,7 +203,7 @@ export async function pollActiveSession() {
 }
 
 export async function publishActiveSession(session) {
-  return gasRequest("saveActiveSession", { session });
+  return measureLive("write", () => gasRequest("saveActiveSession", { session }));
 }
 
 export async function clearActiveSession(studentId, sessionId) {
@@ -211,6 +226,7 @@ export async function syncBooksFromDrive() {
   if (data.ok && Array.isArray(data.books)) {
     updateState((s) => {
       data.books.forEach((b) => {
+        if (/^(makhraj|tajwid)[.]pdf$/i.test(b.name)) return;
         const existing = s.books.find((x) => x.driveFileId === b.driveFileId);
         if (!existing) {
           s.books.push({
@@ -256,14 +272,8 @@ export async function fetchAnnotationFromDrive(studentId, bookId, page) {
   return result.data || { strokes:[], pins:[] };
 }
 
-export async function saveSessionToDrive(sessionObj) {
-  if (!isGasConnected()) return { ok: true, local: true };
-  try {
-    return await gasRequest("saveSession", { session: sessionObj });
-  } catch (err) {
-    console.warn("Background GAS session sync failed:", err);
-    return { ok: false, error: err.message };
-  }
+export function archiveSession(session, archiveId) {
+  return gasRequest("archiveSession", { session, archiveId });
 }
 
 export async function uploadAudioToDrive(studentId, fileName, audioDataUrl) {
@@ -327,4 +337,8 @@ export async function fetchPdfBase64FromDrive(driveFileId) {
   const data = await gasRequest(`getBookPdf&fileId=${encodeURIComponent(driveFileId)}`);
   if (data.ok && data.base64) return data.base64;
   return null;
+}
+
+export function requestLiveToken(session) {
+  return gasRequest("liveToken", {sessionId:session.id, studentId:session.studentId});
 }

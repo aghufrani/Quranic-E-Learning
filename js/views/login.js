@@ -54,7 +54,7 @@ export function renderLogin(container) {
               ${LEARNING_REFERENCES.map((source) => `
                 <li>
                   <span class="login-reference-scope">${esc(source.scope)}</span>
-                  <a href="${esc(source.href)}" target="_blank" rel="noopener noreferrer">${esc(source.title)} ↗</a>
+                  ${source.href ? `<a href="${esc(source.href)}" target="_blank" rel="noopener noreferrer">${esc(source.title)} ↗</a>` : `<strong>${esc(source.title)}</strong>`}
                   <span>${esc(source.credit)}</span>
                 </li>`).join("")}
             </ul>

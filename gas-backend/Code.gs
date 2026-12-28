@@ -73,6 +73,7 @@ function getOrCreateDatabase_() {
       "summary_audio_file_id",
       "proof_image_file_id",
       "tajwid_oral_json",
+      "archive_id", "appreciation",
     ],
   };
 
@@ -128,7 +129,20 @@ function digest_(value) {
 }
 
 function userTable_() {
-  var sheet = getOrCreateDatabase_().getSheetByName("Users");
+  // Cache only the database location. Roles and assignments must stay current.
+  var cache = CacheService.getScriptCache();
+  var key = "users-db:" + CONFIG.ROOT_FOLDER_ID + ":" + CONFIG.DB_NAME;
+  var id = cache.get(key);
+  var sheet = null;
+  if (id) {
+    try { sheet = SpreadsheetApp.openById(id).getSheetByName("Users"); }
+    catch (err) { cache.remove(key); }
+  }
+  if (!sheet) {
+    var db = getOrCreateDatabase_();
+    sheet = db.getSheetByName("Users");
+    cache.put(key, db.getId(), 300);
+  }
   var values = sheet.getDataRange().getValues();
   var headers = values.length ? values[0].map(String) : [];
   return { sheet: sheet, headers: headers, rows: values.slice(1) };
@@ -149,8 +163,8 @@ function publicUser_(u) {
   };
 }
 
-function findUserById_(id) {
-  var table = userTable_();
+function findUserById_(id, table) {
+  table = table || userTable_();
   for (var i = 0; i < table.rows.length; i++) {
     var user = userFromRow_(table.headers, table.rows[i]);
     if (String(user.id) === String(id)) return user;
@@ -158,9 +172,9 @@ function findUserById_(id) {
   return null;
 }
 
-function canAccessStudent_(actor, studentId) {
+function canAccessStudent_(actor, studentId, table) {
   if (actor.role === "admin") return true;
-  var student = findUserById_(studentId);
+  var student = findUserById_(studentId, table);
   if (!student || student.role !== "siswa") return false;
   if (actor.role === "siswa") return String(actor.id) === String(student.id);
   if (actor.role === "wali") return String(student.parent_id || "") === String(actor.id);
@@ -168,11 +182,12 @@ function canAccessStudent_(actor, studentId) {
   return false;
 }
 
-function requireAuth_(token) {
+function requireAuth_(token, lookup) {
   if (!token) throw new Error("AUTH_REQUIRED");
   var userId = CacheService.getScriptCache().get("auth:" + token);
   if (!userId) throw new Error("AUTH_EXPIRED");
-  var user = findUserById_(userId);
+  if (lookup) lookup.table = userTable_();
+  var user = findUserById_(userId, lookup && lookup.table);
   if (!user) throw new Error("AUTH_INVALID");
   return user;
 }
@@ -318,15 +333,16 @@ function doGet(e) {
       }
       var sessionRows = ssRead.getSheetByName("Sessions").getDataRange().getValues();
       var sessions = sessionRows.slice(1).map(function (r) {
-        return { id:r[0], studentId:r[1], teacherId:r[2], date:r[3], startedAt:r[4], endedAt:r[5], durationSec:r[6], modeType:r[7], punctuality:JSON.parse(r[8] || "{}"), modules:{tahsin:JSON.parse(r[9] || "null"),tahfidz:JSON.parse(r[10] || "null")}, errorSummary:JSON.parse(r[11] || "{}"), teacherNote:r[12], nextTarget:r[13], tajwidOral:JSON.parse(r[17] || "null") };
+        return { id:r[0], studentId:r[1], teacherId:r[2], date:r[3], startedAt:r[4], endedAt:r[5], durationSec:r[6], modeType:r[7], punctuality:JSON.parse(r[8] || "{}"), modules:{tahsin:JSON.parse(r[9] || "null"),tahfidz:JSON.parse(r[10] || "null")}, errorSummary:JSON.parse(r[11] || "{}"), appreciation:r[19] || "", teacherNote:r[12], nextTarget:r[13], tajwidOral:JSON.parse(r[17] || "null") };
       }).filter(function (s) { return actor.role === "admin" || (actor.role === "guru" && String(s.teacherId) === String(actor.id)) || canAccessStudent_(actor, s.studentId); });
       return jsonOut_({ ok: true, sessions: sessions });
     }
 
     if (action === "getActiveSession") {
-      var actorLive = requireAuth_(e.parameter.token);
-      var liveUsers = userTable_();
-      var liveCandidates = liveUsers.rows.map(function (row) { return userFromRow_(liveUsers.headers, row); }).filter(function (u) {
+      var lookup = {};
+      var actorLive = requireAuth_(e.parameter.token, lookup);
+      var liveUsers = lookup.table;
+      var liveCandidates = actorLive.role === "siswa" ? [actorLive] : liveUsers.rows.map(function (row) { return userFromRow_(liveUsers.headers, row); }).filter(function (u) {
         if (actorLive.role === "siswa") return String(u.id) === String(actorLive.id);
         if (actorLive.role === "guru") return u.role === "siswa" && String(u.teacher_id || "") === String(actorLive.id);
         if (actorLive.role === "wali") return u.role === "siswa" && String(u.parent_id || "") === String(actorLive.id);
@@ -389,8 +405,10 @@ function doPost(e) {
       if (body.token) CacheService.getScriptCache().remove("auth:" + body.token);
       return jsonOut_({ ok: true });
     }
-    var actor = requireAuth_(body.token);
+    var liveLookup = action === "saveActiveSession" ? {} : null;
+    var actor = requireAuth_(body.token, liveLookup);
 
+    if (action === "liveToken") return jsonOut_(liveToken_(actor, body));
     if (action === "setStudentBookAccess") {
       if (actor.role !== "admin") throw new Error("FORBIDDEN");
       var accessBookId = String(body.bookId || "");
@@ -565,37 +583,74 @@ function doPost(e) {
       return jsonOut_({ ok: true, studentId: body.studentId });
     }
 
-    if (action === "saveSession") {
+    if (action === "saveSession" || action === "archiveSession") {
       var ss = getOrCreateDatabase_();
       var sheet = ss.getSheetByName("Sessions");
       var s = body.session;
       if (actor.role !== "admin" && !(actor.role === "guru" && String(actor.id) === String(s.teacherId) && canAccessStudent_(actor, s.studentId))) throw new Error("FORBIDDEN");
-      sheet.appendRow([
-        s.id,
-        s.studentId,
-        s.teacherId,
-        s.date,
-        s.startedAt,
-        s.endedAt,
-        s.durationSec,
-        s.modeType,
-        JSON.stringify(s.punctuality || {}),
-        JSON.stringify(s.modules && s.modules.tahsin ? s.modules.tahsin : null),
-        JSON.stringify(s.modules && s.modules.tahfidz ? s.modules.tahfidz : null),
-        JSON.stringify(s.errorSummary || {}),
-        s.teacherNote || "",
-        s.nextTarget || "",
-        s.fullRecitationAudioUrl ? "saved" : "",
-        s.summaryAudioUrl ? "saved" : "",
-        s.proofImageUrl ? "saved" : "",
-        JSON.stringify(s.tajwidOral || null),
-      ]);
-      return jsonOut_({ ok: true, sessionId: s.id });
+      var archiveId = action === "archiveSession" ? String(body.archiveId || "") : "";
+      if (!s.id || (action === "archiveSession" && !/^[a-f0-9-]{36}$/.test(archiveId))) throw new Error("INVALID_ARCHIVE");
+      var files = [];
+      if (archiveId) {
+        files = [s.fullRecitationAudioUrl, s.summaryAudioUrl, s.proofImageUrl].map(function (value, index) {
+          if (!value) return "";
+          var match = /^data:((?:audio|image)\/[^;,]+)(?:;[^,]*)?;base64,(.+)$/.exec(value);
+          if (!match || match[1].split("/")[0] !== (index === 2 ? "image" : "audio")) throw new Error("INVALID_MEDIA");
+          var root = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
+          var parent = getOrCreateSubfolder_(root, index === 2 ? "Bukti_Sesi" : "Rekaman_Audio");
+          var folder = getOrCreateSubfolder_(parent, String(s.studentId));
+          var name = s.id + "_" + archiveId + ["_full", "_note", "_proof"][index];
+          var existing = folder.getFilesByName(name);
+          if (existing.hasNext()) return existing.next().getId();
+          return folder.createFile(Utilities.newBlob(Utilities.base64Decode(match[2]), match[1], name)).getId();
+        });
+      }
+      var archiveLock = LockService.getScriptLock();
+      archiveLock.waitLock(10000);
+      try {
+        var rows = sheet.getDataRange().getValues();
+        var rowNumber = rows.length + 1;
+        var old = [];
+        for (var ri = rows.length - 1; ri > 0; ri--) {
+          if (String(rows[ri][0]) !== String(s.id)) continue;
+          old = rows[ri];
+          if (String(old[1]) !== String(s.studentId) || String(old[2]) !== String(s.teacherId)) throw new Error("FORBIDDEN");
+          rowNumber = ri + 1;
+          break;
+        }
+        var row = [
+          s.id,
+          s.studentId,
+          s.teacherId,
+          s.date,
+          s.startedAt,
+          s.endedAt,
+          s.durationSec,
+          s.modeType,
+          JSON.stringify(s.punctuality || {}),
+          JSON.stringify(s.modules && s.modules.tahsin ? s.modules.tahsin : null),
+          JSON.stringify(s.modules && s.modules.tahfidz ? s.modules.tahfidz : null),
+          JSON.stringify(s.errorSummary || {}),
+          s.teacherNote || "",
+          s.nextTarget || "",
+          files[0] || old[14] || "",
+          files[1] || old[15] || "",
+          files[2] || old[16] || "",
+          JSON.stringify(s.tajwidOral || null),
+          archiveId,
+          s.appreciation || ""
+        ].map(function (v) { return typeof v === "string" && v.charAt(0) === "=" ? "'" + v : v; });
+        sheet.getRange(rowNumber, 1, 1, row.length).setValues([row]);
+        SpreadsheetApp.flush();
+        return jsonOut_({ ok:true, sessionId:s.id, archiveId:archiveId });
+      } finally {
+        archiveLock.releaseLock();
+      }
     }
 
     if (action === "saveActiveSession") {
       var liveSession = body.session;
-      if (actor.role !== "guru" || !liveSession || String(actor.id) !== String(liveSession.teacherId) || !canAccessStudent_(actor, liveSession.studentId)) throw new Error("FORBIDDEN");
+      if (actor.role !== "guru" || !liveSession || String(actor.id) !== String(liveSession.teacherId) || !canAccessStudent_(actor, liveSession.studentId, liveLookup.table)) throw new Error("FORBIDDEN");
       var saveLiveLock = LockService.getScriptLock();
       saveLiveLock.waitLock(5000);
       try {
@@ -604,7 +659,8 @@ function doPost(e) {
         var oldLiveRecord = oldLiveJson ? JSON.parse(oldLiveJson) : null;
         var retainedEvents = oldLiveRecord && oldLiveRecord.session && String(oldLiveRecord.session.id) === String(liveSession.id)
           ? oldLiveRecord.focusEvents || [] : [];
-        var liveRecord = { session:liveSession, focusEvents:retainedEvents, updatedAt:new Date().toISOString() };
+        var roomId = oldLiveRecord && oldLiveRecord.session.id === liveSession.id && oldLiveRecord.session.teacherId === liveSession.teacherId ? oldLiveRecord.roomId : null;
+        var liveRecord = { roomId:roomId || Utilities.getUuid(), session:liveSession, focusEvents:retainedEvents, updatedAt:new Date().toISOString() };
         var livePayload = JSON.stringify(liveRecord);
         if (Utilities.newBlob(livePayload).getBytes().length > 8500) throw new Error("Ukuran sesi langsung melebihi batas sinkronisasi.");
         saveLiveProperties.setProperty("active-session:" + liveSession.studentId, livePayload);
@@ -653,4 +709,64 @@ function doPost(e) {
   } catch (err) {
     return jsonOut_({ ok: false, error: String(err) });
   }
+}
+
+// Called only after requireAuth_. Never accept the role or room ID from the client.
+function liveToken_(actor, body) {
+  var props = PropertiesService.getScriptProperties();
+  var record = JSON.parse(props.getProperty("active-session:" + body.studentId) || "null");
+  var session = record && record.session;
+  var now = Date.now();
+  if (!session || !record.roomId || session.id !== body.sessionId ||
+      String(session.studentId) !== String(body.studentId) ||
+      !(Date.parse(record.updatedAt) > now - 120000)) throw Error("SESSION_EXPIRED");
+  var allowed = actor.role === "guru" && String(actor.id) === String(session.teacherId) ||
+                actor.role === "siswa" && String(actor.id) === String(session.studentId);
+  var student = findUserById_(session.studentId);
+  if (!allowed || !student || student.role !== "siswa" ||
+      String(student.teacher_id) !== String(session.teacherId)) throw Error("FORBIDDEN");
+
+  var email = props.getProperty("FIREBASE_CLIENT_EMAIL");
+  var key = props.getProperty("FIREBASE_PRIVATE_KEY");
+  if (!email || !email.endsWith("@quranic-e-learning.iam.gserviceaccount.com") || !key)
+    throw Error("FIREBASE_NOT_CONFIGURED");
+  function encode(value) {
+    return Utilities.base64EncodeWebSafe(JSON.stringify(value), Utilities.Charset.UTF_8).replace(/=+$/, "");
+  }
+  var issued = Math.floor(now / 1000);
+  var expiresAt = now + 600000;
+  var uid = actor.role + "_" + actor.id;
+  var payload = encode({alg:"RS256",typ:"JWT"}) + "." + encode({
+    iss:email, sub:email, uid:uid, iat:issued, exp:issued + 300,
+    aud:"https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit",
+    claims:{roomId:record.roomId, roomUntil:expiresAt, lessonRole:actor.role}
+  });
+  var signature = Utilities.computeRsaSha256Signature(payload, key.replace(/\\n/g, "\n"));
+  return {ok:true, uid:uid, roomId:record.roomId, expiresAt:expiresAt,
+    token:payload + "." + Utilities.base64EncodeWebSafe(signature).replace(/=+$/, "")};
+}
+
+// Run manually in the Apps Script editor. Never expose this via doGet/doPost.
+function checkFirebaseSetup() {
+  var props = PropertiesService.getScriptProperties();
+  var email = props.getProperty("FIREBASE_CLIENT_EMAIL");
+  var key = props.getProperty("FIREBASE_PRIVATE_KEY");
+  if (!email || !email.endsWith("@quranic-e-learning.iam.gserviceaccount.com"))
+    throw Error("Periksa FIREBASE_CLIENT_EMAIL dan proyek akun layanan.");
+  if (!key) throw Error("FIREBASE_PRIVATE_KEY belum ada.");
+  try {
+    var signature = Utilities.computeRsaSha256Signature("quranic-config-check", key.replace(/\\n/g, "\n"));
+    if (!signature.length) throw Error();
+  } catch (err) {
+    throw Error("Format FIREBASE_PRIVATE_KEY tidak valid. Gunakan nilai private_key tanpa tanda kutip.");
+  }
+  Logger.log("OK 1/2 - Format kunci dan domain akun layanan sesuai.");
+  var url = "https://quranic-e-learning-default-rtdb.asia-southeast1.firebasedatabase.app/liveSessions/" +
+    Utilities.getUuid() + "/state.json";
+  var response = UrlFetchApp.fetch(url, {muteHttpExceptions:true, followRedirects:false});
+  var code = response.getResponseCode();
+  if (code === 200) throw Error("Akses anonim terbuka. Jangan aktifkan sinkronisasi.");
+  if ((code !== 401 && code !== 403) || !/permission denied/i.test(response.getContentText()))
+    throw Error("Belum dapat memastikan aturan akses. HTTP " + code);
+  Logger.log("OK 2/2 - Database menolak pembacaan anonim. Hak guru dan siswa masih perlu diuji.");
 }

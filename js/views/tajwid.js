@@ -1,3 +1,4 @@
+import { material } from "../material.js";
 import { TAJWID_CHAPTERS as chapters, TAJWID_PRETEST, TAJWID_FINAL_EXAM, getTajwidChapterById as chapter } from "../tajwidCurriculum.js";
 import { computeStudentPerformanceSummary as summary, getStudentTajwidProgress, TAJWID_KKM, updateStateQuiet, formatDateId } from "../store.js";
 import { saveTajwidProgressToDrive } from "../api.js";
@@ -79,18 +80,20 @@ export function renderModule(root, student) {
     const referenceCards = (c.references || []).map(reference => {
       const source = TAJWID_SOURCE_DETAILS[reference.id];
       if (!source) return "";
-      return `<div class="tj-reference"><a href="${esc(source.href)}" target="_blank" rel="noopener noreferrer">${esc(source.title)} ↗</a>
+      return `<div class="tj-reference"><strong>${esc(source.title)}</strong>
         <span>${esc(source.credit)}</span><span>${esc(reference.note)}</span></div>`;
     }).join("");
     show(`${back}<div class="tj-intro">Bab ${c.number} · ${c.durationMin} menit<h2>${esc(c.title)}</h2>${list(c.objectives)}</div>
+      ${material(c.number)}
+      <details class="tj-review"><summary>Ringkasan Bab ${c.number}</summary>
       ${c.sections.map(s => card(s.heading, `${s.body ? `<p>${esc(s.body)}</p>` : ""}
         ${s.table ? `<div class="tj-scroll"><table><tbody>${s.table.map(row =>
           `<tr>${row.map(cell => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : ""}`)).join("")}
       ${discussion}
       ${card("Contoh bacaan", examples(c))}
+      ${list(c.summary || [])}</details>
       ${card("Latihan bersama guru", list(c.oralPrompts))}
       ${referenceCards ? `<section class="tj-summary"><h3>Sumber bacaan bab ini</h3><div class="tj-reference-list">${referenceCards}</div></section>` : ""}
-      <section class="tj-summary"><h3>Ringkasan Bab ${c.number}</h3>${list(c.summary || [])}</section>
       <div class="tj-actions"><button class="btn btn-secondary" data-read ${read ? "disabled" : ""}>${read ? "✓ Sudah dibaca" : "Tandai sudah dibaca"}</button>
       <button class="btn btn-primary" data-quiz>Ulangan bab · ${c.quiz.length} soal</button></div>`);
     root.querySelector("[data-read]").onclick = e => {
@@ -176,9 +179,7 @@ export function renderOral(root, session, navigate) {
   const referenceCards = (ch.references || []).map(reference => {
     const source = TAJWID_SOURCE_DETAILS[reference.id];
     if (!source) return "";
-    const title = navigate
-      ? `<a href="${esc(source.href)}" target="_blank" rel="noopener noreferrer">${esc(source.title)} ↗</a>`
-      : `<strong>${esc(source.title)}</strong>`;
+    const title = `<strong>${esc(source.title)}</strong>`;
     return `<div class="tj-reference">${title}<span>${esc(source.credit)}</span><span>${esc(reference.note)}</span></div>`;
   }).join("");
   const references = referenceCards
@@ -189,8 +190,10 @@ export function renderOral(root, session, navigate) {
     root.innerHTML = `<div class="tj">
       <div class="tj-intro"><span class="badge badge-gold">Tahap 6: Materi Tajwid</span><h2>${esc(ch.title)}</h2>
         <p>Ikuti uraian guru, baca contoh, lalu berlatih menjelaskan kaidah dengan bahasamu sendiri.</p></div>
-      ${discussion}
-      ${card("Contoh bacaan", examples(ch))}
+      ${material(ch.number)}
+    <details class="tj-review"><summary>Ringkasan bab</summary>
+    ${discussion}
+      ${card("Contoh bacaan", examples(ch))}</details>
       ${card("Latihan bersama guru", prompts)}
       ${references}
       ${chapterSummary}
@@ -202,8 +205,10 @@ export function renderOral(root, session, navigate) {
     <label>Materi diskusi<select class="select" data-topic>
       ${r.tajwid.chapterRows.map(row => `<option value="${row.chapter.id}" ${row.chapter.id === ch.id ? "selected" : ""}>
       ${row.chapter.number}. ${esc(row.chapter.shortTitle)} · ${row.status} · Nilai ${score(row.quiz?.score)}</option>`).join("")}</select></label></div>
+    ${material(ch.number)}
+    <details class="tj-review"><summary>Ringkasan bab</summary>
     ${discussion}
-    ${card("Contoh bacaan", examples(ch))}
+    ${card("Contoh bacaan", examples(ch))}</details>
     ${card("Tanya jawab dan praktik", ch.oralPrompts.map(prompt =>
       `<label class="tj-question">${esc(prompt)}<select class="select" data-rating><option value="">Belum dinilai</option>
         ${Object.entries(ratings).map(([key,text]) => `<option value="${key}" ${draft?.items.find(i=>i.prompt===prompt)?.rating === key ? "selected" : ""}>${text}</option>`).join("")}

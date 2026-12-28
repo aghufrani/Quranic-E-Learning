@@ -230,7 +230,7 @@ function loadState() {
     };
     // Ensure book metadata (such as real pageCount & localPdfPath) stays up-to-date
     if (Array.isArray(merged.books)) {
-      merged.books = merged.books.map((b) => {
+      merged.books = merged.books.filter(b => !["book_tajwid", "book_makhraj"].includes(b.id) && !/^(makhraj|tajwid)[.]pdf$/i.test(b.fileName)).map((b) => {
         const seedBook = INITIAL_BOOKS.find((sb) => sb.id === b.id);
         return seedBook ? { ...seedBook, ...b, pageCount: seedBook.pageCount } : b;
       });
@@ -249,10 +249,19 @@ let state = loadState();
 const listeners = new Set();
 let channel = null;
 
+// A follower may still have a previous page open when the teacher ends a lesson.
+function acceptTabState(incoming) {
+  if (state.authToken && state.authUserId !== incoming.authUserId) return false;
+  if (state.users.some(u => u.id === state.currentUserId && u.role === "guru") &&
+      incoming.currentUserId !== state.currentUserId) return false;
+  return true;
+}
+
 try {
   channel = new BroadcastChannel(SYNC_CHANNEL);
   channel.onmessage = (event) => {
     if (event.data && event.data.type === "STATE_SYNC") {
+      if (!acceptTabState(event.data.payload)) return;
       const localUser = state.currentUserId;
       const localRoute = state.activeRoute;
       state = {
@@ -278,6 +287,7 @@ window.addEventListener("storage", (e) => {
   if (e.key === STORAGE_KEY && e.newValue) {
     try {
       const incoming = JSON.parse(e.newValue);
+      if (!acceptTabState(incoming)) return;
       const localUser = state.currentUserId;
       const localRoute = state.activeRoute;
       state = { ...incoming, currentUserId: localUser, authToken: state.authToken, authUserId: state.authUserId, activeRoute: localRoute };
@@ -315,9 +325,11 @@ export function getState() {
   return state;
 }
 
-export function subscribe(fn) {
+const quietListeners = new Set();
+export function subscribe(fn, includeQuiet = false) {
+  if (includeQuiet) quietListeners.add(fn);
   listeners.add(fn);
-  return () => listeners.delete(fn);
+  return () => { quietListeners.delete(fn); listeners.delete(fn); };
 }
 
 export function updateState(mutator) {
@@ -328,6 +340,7 @@ export function updateState(mutator) {
 export function updateStateQuiet(mutator) {
   mutator(state);
   persist();
+  if (state.activeSession?.teacherId === state.currentUserId) quietListeners.forEach(fn => fn(state));
 }
 
 export function updateStateRemote(mutator) {

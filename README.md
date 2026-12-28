@@ -62,3 +62,37 @@ Indeks koordinat di `js/mushaf/` hanya untuk edisi `books/The_Holy_Quran.pdf` ya
 - `python tools/calibrate_mushaf.py` membangun ulang indeks sumber jika diperlukan. Memerlukan PyMuPDF dan berkas asli yang cocok. Langkah ini tidak diperlukan untuk membuka aplikasi.
 
 Alamat 127.0.0.1 hanya dapat dibuka di perangkat yang menjalankan server. Tampilan ponsel dapat diuji melalui emulasi perangkat di Chrome. Sinkronisasi lokal antartab tidak menghubungkan perangkat yang berbeda.
+
+## Rilis bertahap sinkronisasi
+
+Versi ini masih menggunakan GAS. Pasang backend sebelum frontend. Di salinan uji spreadsheet, cek urutan kolom Sessions A sampai R sesuai skema di Code.gs. Jalankan setupWorkspace() untuk menambah archive_id dan appreciation di S dan T, lalu terbitkan versi Web App baru. Uji dengan akun guru dan siswa uji. Backend lama belum mengenali archiveSession sehingga antrean akan tetap tertunda.
+
+Saat penutupan, laporan beserta rekaman sesi dan bukti disimpan di IndexedDB sebelum layar ditutup. Selama belum ada konfirmasi server, gunakan akun guru, alamat aplikasi, browser, dan perangkat yang sama. Jangan hapus data situs. Percobaan ulang berjalan ketika akun aktif, saat jaringan kembali, dan saat login ulang. Anotasi halaman, audio pin dan progres Tajwid masih menggunakan penyimpanan masing-masing di luar antrean ini. Data lokal memerlukan perangkat dan profil browser tepercaya.
+
+### Mengukur waktu respons GAS
+
+Di kedua perangkat gunakan sesi uji, lakukan 30 pergantian halaman dan catat juga waktu hingga halaman siswa terlihat. Jalankan di konsol masing-masing browser setelah pengujian untuk melihat durasi permintaan dalam milidetik. Data pengukuran hanya berada di memori tab. Angka ini belum mencakup seluruh waktu dari klik sampai render.
+ 
+~~~js
+for (const action of ["read","write"]) {
+  const samples = performance.getEntriesByName("quranic:"+action+":ok").map(e=>e.duration).sort((a,b)=>a-b);
+  const errors = performance.getEntriesByName("quranic:"+action+":error").length;
+  const percentile = p => samples[Math.ceil(p*samples.length)-1];
+  console.log(action,{count:samples.length,errors,p50:percentile(.5),p95:percentile(.95)});
+}
+~~~
+
+### Pengujian lokal
+
+Jalankan node tools/check-archives.cjs, node tools/check-mobile.cjs dan node tools/check-live.mjs dari folder utama. Dua uji pertama menggunakan Chrome dan playwright-core, dengan opsi PW_CORE untuk lokasi modul lokal. Semua permintaan pengujian browser ditangani lokal.
+
+### Uji Firebase untuk pergantian halaman
+
+Konfigurasi web di js/firebaseConfig.js menggunakan quranic-e-learning dan database default asia-southeast1. Uji lokal tambahan dengan node tools/check-firebase.mjs dan node tools/check-fast-page.mjs menggunakan penanda tangan simulasi. Uji tersebut belum menjalankan Firebase Authentication atau emulator.
+
+1. Di Firebase Console buka Authentication dan aktifkan layanan. Login aplikasi tetap melalui GAS. Gunakan project yang sama untuk Authentication dan Realtime Database.
+2. Di Realtime Database, simpan salinan aturan lama. Uji firebase/database.rules.json di emulator atau lingkungan uji terisolasi sebelum menerbitkannya. Aturan ini ditujukan untuk database khusus aplikasi ini. Jangan menimpa aturan aplikasi lain. Uji penolakan akses tanpa autentikasi, salah ruang, kedaluwarsa, dan siswa yang mencoba mengubah state.
+3. Gunakan akun layanan khusus penandatangan token dari proyek tersebut. Hanya pengelola tepercaya yang boleh mengedit Apps Script. Di Project Settings > Script Properties simpan FIREBASE_CLIENT_EMAIL dan FIREBASE_PRIVATE_KEY dari client_email dan private_key di lingkungan server. Jangan memasukkan kunci ke kode, repositori, chat atau frontend. Jika kebijakan organisasi melarang kunci statis, pertahankan fitur nonaktif dan gunakan layanan penandatangan terkelola.
+4. Terbitkan versi GAS terbaru seperti petunjuk rilis. GAS memeriksa guru, siswa, penugasan dan sesi aktif. ID ruang acak berasal dari server. Klaim akses berlaku 10 menit dan koneksi diperbarui sebelum habis. Menutup sesi menghentikan koneksi aplikasi. Token yang sudah diterbitkan masih dapat mengakses ruang lama sampai batas waktunya. Data ruang belum dibersihkan otomatis.
+5. Pada versi uji lokal ini enableFirebaseLive sudah true. Gunakan dua akun uji dan sajikan melalui HTTPS. Browser harus dapat memuat SDK modular dari www.gstatic.com. Pakai dua akun uji di profil browser terpisah. Pastikan liveSessions/{roomId}/state berubah saat halaman berganti dan ack menyamai revision setelah render. Uji urutan 1-2-1 dengan cepat, putus jaringan, serta penggantian akun. Jika pengujian gagal kembalikan flag ke false dan muat ulang aplikasi.
+6. GAS tetap bertanggung jawab atas pergantian buku, tahap, anotasi, laporan, dan pemulihan. Uji Firebase hanya mempercepat halaman dalam buku, mode dan tahap yang sama. Jangan gunakan data siswa nyata sebelum validasi akses selesai.
