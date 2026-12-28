@@ -176,18 +176,28 @@ async function run(browser) {
     mount.showDraft(["pen","#000",[[50,100],[90,100]]]);
     const found=["#saved-strokes path","[data-pin-id=probe]","#blur-regions-layer .opaque","#live-stroke-path[d]","#word-layer .opaque"]
       .map(sel=>!!document.querySelector(sel));
+    mount.setBoard({...board,visible:false});
+    mount.showDraft(["pen","#000",[[50,100],[90,100]]]);
+    found.push(...["#saved-strokes path","[data-pin-id=probe]","#blur-regions-layer .opaque","#live-stroke-path[d]","#word-layer .opaque"]
+      .map(sel=>!!document.querySelector(sel)));
     mount.setBoard(null);
     return found;
   });
-  assert.deepEqual(visual,[true,true,true,true,true]);
+  assert.deepEqual(visual,[true,true,true,true,true,true,false,true,true,true]);
   await student.tap("#btn-enter-student-fullscreen");
   await p.bringToFront();
   await tap("#btn-blur-all");
   await student.waitForSelector("#word-layer .opaque");
-  await tap("#reader-toggle-student-annotations");
-  await student.waitForFunction(() => document.querySelectorAll("#word-layer .opaque").length === 0);
-  await tap("#reader-toggle-student-annotations");
+  await tap("[data-open=sharing]");
+  await tap("[data-share=showAnnotationsOnStudent]");
+  await student.waitForFunction(async () => (await import("/js/store.js")).getState().activeSession.showAnnotationsOnStudent === false);
   await student.waitForSelector("#word-layer .opaque");
+  await tap("[data-share=showMasksOnStudent]");
+  await student.waitForSelector("#word-layer .opaque",{state:"detached"});
+  await tap("[data-share=showMasksOnStudent]");
+  await student.waitForSelector("#word-layer .opaque");
+  await tap("[data-share=showAnnotationsOnStudent]");
+  await tap("[data-open=mask]");
   await tap("#btn-unblur-all");
   await student.waitForSelector("#word-layer .opaque",{state:"detached"});
   await tap("#reader-full");

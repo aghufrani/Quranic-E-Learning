@@ -29,11 +29,20 @@ export function readerHeader(local, follow) {
   </div>`;
 }
 
-export function readerDock(local, editable, canMask, strokes, pins, regions, sharedAnnotationsVisible = true, canControlStudentAnnotations = false) {
+export function readerDock(local, editable, canMask, strokes, pins, regions, sharing = null) {
   const tool = (key, symbol, label) =>
     `<button type="button" data-tool="${key}" aria-pressed="${local.tool===key}">${glyph(symbol)}<span>${label}</span></button>`;
   const mask = ["word","ayah","blur"].includes(local.tool);
   return `<div class="reader-dock" aria-label="Alat baca">
+    ${sharing ? `<div class="reader-palette" data-panel="sharing" ${local.panel==="sharing" ? "" : "hidden"}>
+      <div class="reader-tip">Tampilkan di layar siswa</div>
+      <div class="mask-actions">
+        ${[["showAnnotationsOnStudent","Pin kesalahan"],["showInkOnStudent","Pena dan stabilo"],["showMasksOnStudent","Tirai"]].map(([field,label])=>{
+          const on=sharing[field]!==false && (field!=="showAnnotationsOnStudent" || !sharing.hidePins);
+          return `<button type="button" data-share="${field}" aria-pressed="${on}">${icon(on?"eye":"eyeOff")}${label}</button>`;
+        }).join("")}
+      </div>
+    </div>` : ""}
     <div class="reader-palette" data-panel="mask" ${local.panel==="mask" ? "" : "hidden"}>
       <div class="mask-actions">
         <button data-tool="ayah" data-map aria-pressed="${local.tool==="ayah"}">Ayat</button>
@@ -53,14 +62,14 @@ export function readerDock(local, editable, canMask, strokes, pins, regions, sha
           `<button data-color="${color}" title="${label}" aria-label="${label}" aria-pressed="${local.color===color}" style="--ink:${color}"></button>`).join("")}
         ${tool("eraser","eraser","Hapus")}
         <button id="reader-undo-stroke" ${strokes.length ? "" : "disabled"}>${icon("undo")} Urung</button>
-        <button id="reader-toggle-pins">${icon(local.hidePins ? "eye" : "eyeOff")} ${local.hidePins ? "Tampilkan" : "Sembunyikan"} pin (${pins.length})</button>
+        <button id="reader-toggle-pins">${icon(local.hidePins ? "eye" : "eyeOff")} ${local.hidePins ? "Tampilkan" : "Sembunyikan"} pin guru (${pins.length})</button>
       </div></div>` : ""}
     <div class="reader-tools">
       ${tool("pan","pan","Geser")}
       ${editable ? tool("pin","pin","Pin")+tool("pen","pen","Pena")+tool("dot","dot","Titik")+tool("highlighter","highlighter","Stabilo") : ""}
       ${canMask ? `<button data-open="mask" aria-pressed="${mask}" aria-expanded="${local.panel==="mask"}">${icon("eyeOff")}<span>Tirai</span></button>` : ""}
       ${editable ? `<button data-open="more" aria-label="Alat lainnya" aria-expanded="${local.panel==="more"}">${glyph("more")}<span>Lainnya</span></button>` : ""}
-      ${canControlStudentAnnotations ? `<button type="button" id="reader-toggle-student-annotations" aria-pressed="${sharedAnnotationsVisible}" title="Tampilkan atau sembunyikan anotasi di layar siswa">${icon(sharedAnnotationsVisible ? "eye" : "eyeOff")}<span>Anotasi siswa: ${sharedAnnotationsVisible ? "Tampil" : "Sembunyi"}</span></button>` : ""}
+      ${sharing ? `<button type="button" data-open="sharing" aria-expanded="${local.panel==="sharing"}">${icon("eye")}<span>Tampilan siswa</span></button>` : ""}
       <button type="button" id="reader-hide-tools" title="Ringkas alat" aria-label="Ringkas alat">${icon("x")}</button>
     </div>
     <button id="reader-show-tools" aria-label="Tampilkan alat">${icon("sliders")} ${esc({pen:"Pena",pin:"Pin",dot:"Titik",highlighter:"Stabilo",eraser:"Hapus",word:"Kata",ayah:"Ayat",blur:"Kotak"}[local.tool] || "Alat")}</button>

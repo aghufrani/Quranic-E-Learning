@@ -58,7 +58,9 @@ function syncBoard(c,state) {
   const patch=Object.fromEntries(Object.entries(fields).filter(([k,v])=>c.sent?.[k]!==v));
   if (!Object.keys(patch).length) return;
   s.boardRevision=Math.max(Date.now(),(s.boardRevision||0)+1);
-  patch.context=JSON.stringify([...JSON.parse(fields.context),s.boardRevision]);
+  const context=JSON.parse(fields.context);
+  context[7]=s.boardRevision;
+  patch.context=JSON.stringify(context);
   c.sent=fields;
   c.room.patchBoard(patch).catch(()=>{
     if(channel!==c) return;
@@ -154,7 +156,7 @@ export function syncFastPage(state, user, ready = false) {
       setPreviewSender((id,book,page,stroke)=>{
         const active=getState().activeSession;
         if (channel!==c || c.noBoard || active?.id!==id || active.liveViewBookId!==book ||
-            active.liveViewPage!==page || active.showAnnotationsOnStudent===false) return;
+            active.liveViewPage!==page || (stroke && active.showInkOnStudent===false)) return;
         room.preview(stroke?JSON.stringify([active.pageVersion,Date.now(),stroke]):null).catch(()=>{});
       });
       room.watchAck(value => { c.ack = value; receipt(c); }, retry);

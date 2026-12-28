@@ -281,7 +281,6 @@ export function mountInteractiveReader(
         s.activeSession.liveViewBookId = local.bookId;
         s.activeSession.liveViewPage = local.page;
         s.activeSession.liveViewMode = mode;
-        s.activeSession.hidePins = local.hidePins;
         s.activeSession.lastUpdatedAt = new Date().toISOString();
       }
     });
@@ -811,9 +810,12 @@ export function mountInteractiveReader(
     stage.scrollBy(now.left-old.left+x*(now.width-old.width), now.top-old.top+y*(now.height-old.height));
   }
 
+  const studentSeesInk = () => !followTeacherMode || (activeBoard()?.showInk ?? (getState().activeSession?.showInkOnStudent !== false));
+  const studentSeesMasks = () => !followTeacherMode || (activeBoard()?.showMasks ?? (getState().activeSession?.showMasksOnStudent !== false));
+
   function hiddenWords() {
-    const teacherAllowsAnnotations = activeBoard()?.visible ?? (!followTeacherMode || getState().activeSession?.showAnnotationsOnStudent !== false);
-    return editable || (followTeacherMode && teacherAllowsAnnotations) ? data().wordMask || [] : local.practice.get(local.page) || [];
+    if (!studentSeesMasks()) return [];
+    return editable || followTeacherMode ? data().wordMask || [] : local.practice.get(local.page) || [];
   }
 
   function paintMasks(message) {
@@ -976,11 +978,11 @@ export function mountInteractiveReader(
         if (local.bookId + ":" + local.page === previousKey) render();
       }).catch((error) => console.warn("Gagal memuat anotasi GAS:", error));
     }
-    const annotationsVisible = activeBoard()?.visible ?? (!followTeacherMode || state.activeSession?.showAnnotationsOnStudent !== false);
+    const sharePins = activeBoard()?.visible ?? (!followTeacherMode || state.activeSession?.showAnnotationsOnStudent !== false);
     const pageData = data();
-    const pins = annotationsVisible ? pageData.pins || [] : [];
-    const strokes = annotationsVisible ? pageData.strokes || [] : [];
-    const blurRegions = annotationsVisible ? pageData.blurRegions || [] : [];
+    const pins = sharePins ? pageData.pins || [] : [];
+    const strokes = studentSeesInk() ? pageData.strokes || [] : [];
+    const blurRegions = studentSeesMasks() ? pageData.blurRegions || [] : [];
     const annotatedPages = getAnnotatedPagesForBook(studentId, local.bookId);
     const rot = currentRotation();
 
@@ -1202,8 +1204,7 @@ export function mountInteractiveReader(
           </div>
           ${!followTeacherMode && showAyatBlurTools ? readerDock(
             local, editable, showAyatBlurTools, strokes, pins, blurRegions,
-            state.activeSession?.showAnnotationsOnStudent !== false,
-            Boolean(editable && sessionId && state.activeSession?.id === sessionId),
+            editable && sessionId && state.activeSession?.id === sessionId ? state.activeSession : null,
           ) : ""}
           </div>
 
@@ -1468,13 +1469,6 @@ export function mountInteractiveReader(
     container.querySelector("#reader-toggle-pins")?.addEventListener("click", () => {
       local.hidePins = !local.hidePins;
       readerPrefs.hidePins = local.hidePins;
-      if (editable) {
-        updateStateQuiet((s) => {
-          if (s.activeSession && s.activeSession.studentId === studentId) {
-            s.activeSession.hidePins = local.hidePins;
-          }
-        });
-      }
       render();
     });
 
@@ -1496,17 +1490,16 @@ export function mountInteractiveReader(
       render();
     }
     container.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => useTool(b.dataset.tool));
-    $("#reader-toggle-student-annotations")?.addEventListener("click", (event) => {
-      const visible = getState().activeSession?.showAnnotationsOnStudent !== false;
-      const next = !visible;
-      updateStateRemote((st) => {
-        if (st.activeSession?.id === sessionId) st.activeSession.showAnnotationsOnStudent = next;
+    container.querySelectorAll("[data-share]").forEach(button => button.onclick = () => {
+      const field = button.dataset.share;
+      const next = button.getAttribute("aria-pressed") !== "true";
+      updateStateRemote(st => {
+        if (st.activeSession?.id !== sessionId) return;
+        st.activeSession[field] = next;
+        if (field === "showAnnotationsOnStudent") st.activeSession.hidePins = false;
       });
-      const button = event.currentTarget;
-      button.setAttribute("aria-pressed", String(next));
-      button.title = next ? "Sembunyikan anotasi dari layar siswa" : "Tampilkan anotasi di layar siswa";
-      button.innerHTML = `${icon(next ? "eye" : "eyeOff")}<span>Anotasi siswa: ${next ? "Tampil" : "Sembunyi"}</span>`;
-      showToast(next ? "Anotasi akan tampil di layar siswa." : "Anotasi disembunyikan dari layar siswa.");
+      render();
+      showToast(button.textContent.trim() + (next ? " ditampilkan di layar siswa." : " disembunyikan dari layar siswa."));
     });
     container.querySelectorAll("[data-open]").forEach(b => b.onclick = () => {
       const key = b.dataset.open;
@@ -1929,7 +1922,7 @@ export function mountInteractiveReader(
       const path=$("#live-stroke-path");
       if (!path || !followTeacherMode) return;
       path.removeAttribute("d");
-      if (!stroke || activeBoard()?.visible===false) return;
+      if (!stroke || !studentSeesInk()) return;
       const [tool,color,points]=stroke;
       path.setAttribute("stroke", /^#[0-9a-f]{3,8}$/i.test(color)?color:"#ef4444");
       path.setAttribute("stroke-width",tool==="highlighter"?"3.2":"0.7");
