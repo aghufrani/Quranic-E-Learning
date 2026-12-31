@@ -21,11 +21,12 @@
   <script>
     window.loadFailed = function (error) {
       console.error(error);
-      document.getElementById("app").textContent = location.protocol === "content:"
+      const detail = error && error.message ? " (" + error.message + ")" : "";
+      document.getElementById("app").textContent = (location.protocol === "content:"
         ? "Android hanya membuka satu berkas. Gunakan index.html dari paket Quranic Android satu berkas atau tautan HTTPS aplikasi."
         : location.protocol === "file:"
         ? "Aplikasi gagal dimuat. Ekstrak seluruh ZIP, lalu buka index.html dari folder yang berisi portable, books dan css."
-        : "Aplikasi gagal dimuat. Muat ulang halaman dan periksa kelengkapan file di hosting.";
+        : "Aplikasi gagal dimuat. Muat ulang halaman dan periksa kelengkapan file di hosting.") + detail;
     };
     if (location.protocol === "content:") {
       window.loadFailed(new Error("Android membuka dokumen terpisah"));
@@ -35,7 +36,7 @@
       local.onerror = window.loadFailed;
       document.head.append(local);
     } else {
-      import("./js/app.js").catch(window.loadFailed);
+      import("./js/app.js?v=20261231").catch(window.loadFailed);
     }
   </script>
 </body>
