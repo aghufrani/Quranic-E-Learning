@@ -518,7 +518,17 @@ function renderStudentDashboard(container, student) {
                           </div>
                           <span style="font-size:11.5px; color:var(--text-muted);">${esc(bk.title)} • PDF ${p.page}</span>
                         </div>
+                        ${
+                          p.snapshotDataUrl
+                            ? `<img src="${p.snapshotDataUrl}" alt="Cuplikan ayat/huruf yang dipin" style="max-width:240px; width:100%; border-radius:8px; border:1px solid var(--border); margin:6px 0; display:block;" />`
+                            : ""
+                        }
                         <div style="font-size:12.5px; color:var(--text-secondary);">${esc(p.note || errs.map((e) => e.tip).filter(Boolean).join(" "))}</div>
+                        ${
+                          typeof p.audioOffsetMs === "number"
+                            ? `<div style="font-size:11.5px; color:var(--primary,#0f766e); margin-top:4px;">🎙️ Momen rekaman guru: ${String(Math.floor(p.audioOffsetMs / 60000)).padStart(2, "0")}:${String(Math.floor((p.audioOffsetMs % 60000) / 1000)).padStart(2, "0")}</div>`
+                            : ""
+                        }
                         ${
                           p.audioDataUrl
                             ? `<div class="audio-pill" style="margin-top:8px;"><audio controls preload="auto" src="${p.audioDataUrl}"></audio></div>`

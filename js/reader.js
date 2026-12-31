@@ -1,4 +1,5 @@
 import { sendPreview } from "./liveBoard.js";
+import { getCurrentAudioOffsetMs, formatAudioTime } from "./sessionAudio.js";
 import { readerHeader, readerDock } from "./readerControls.js";
 import { pageWords, verseLinks, wordAt, toggleGroup, maskMarkup, pagePoint } from "./mushafMask.js";
 import { icon } from "./icons.js";
@@ -516,13 +517,45 @@ export function mountInteractiveReader(
 
           const pinId = uid("pin");
           const me = getCurrentUser();
+          const audioOffsetMs = getCurrentAudioOffsetMs(sessionId);
+          let snapshotDataUrl = null;
+          try {
+            const pdfCanvas = container.querySelector("canvas");
+            if (pdfCanvas && pdfCanvas.width > 40 && pdfCanvas.height > 40) {
+              const cx = (xPct / 100) * pdfCanvas.width;
+              const cy = (yPct / 100) * pdfCanvas.height;
+              const cropW = Math.min(pdfCanvas.width, Math.max(180, Math.round(pdfCanvas.width * 0.36)));
+              const cropH = Math.min(pdfCanvas.height, Math.max(70, Math.round(pdfCanvas.height * 0.11)));
+              const sx = Math.max(0, Math.min(pdfCanvas.width - cropW, Math.round(cx - cropW / 2)));
+              const sy = Math.max(0, Math.min(pdfCanvas.height - cropH, Math.round(cy - cropH / 2)));
+              const off = document.createElement("canvas");
+              off.width = 260;
+              off.height = Math.max(76, Math.round((cropH / cropW) * 260));
+              const ctx = off.getContext("2d");
+              ctx.drawImage(pdfCanvas, sx, sy, cropW, cropH, 0, 0, off.width, off.height);
+              const dotX = ((cx - sx) / cropW) * off.width;
+              const dotY = ((cy - sy) / cropH) * off.height;
+              ctx.beginPath();
+              ctx.arc(dotX, dotY, 6, 0, Math.PI * 2);
+              ctx.fillStyle = "rgba(220, 38, 38, 0.85)";
+              ctx.fill();
+              ctx.lineWidth = 2;
+              ctx.strokeStyle = "#ffffff";
+              ctx.stroke();
+              snapshotDataUrl = off.toDataURL("image/jpeg", 0.72);
+            }
+          } catch { /* ignore tainted canvas */ }
           const newPin = {
             id: pinId,
             x: Number(xPct.toFixed(2)),
             y: Number(yPct.toFixed(2)),
+            page: local.page,
+            bookId: local.bookId,
             errors,
             note,
             audioDataUrl: null,
+            audioOffsetMs: typeof audioOffsetMs === "number" ? audioOffsetMs : null,
+            snapshotDataUrl,
             sessionId: sessionId || null,
             createdAt: new Date().toISOString(),
             authorName: me ? me.name : "Guru",
@@ -535,7 +568,11 @@ export function mountInteractiveReader(
           readerPrefs.selectedPinId = pinId;
           close();
           render();
-          showToast(`Pin disimpan (${errors.length} template) — tap pin untuk edit atau geser untuk memindah.`);
+          showToast(
+            typeof audioOffsetMs === "number"
+              ? `Pin tersimpan & tersinkron ke audio (${formatAudioTime(audioOffsetMs)}).`
+              : `Pin disimpan (${errors.length} template) — tap pin untuk edit atau geser untuk memindah.`
+          );
         });
       },
     });

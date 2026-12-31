@@ -39,6 +39,14 @@ import {
 import { stageArchive, flushArchives } from "../archives.js";
 import { saveAnnotationToDrive, uploadAudioToDrive } from "../api.js";
 import {
+  formatAudioTime,
+  getRecordingStatus,
+  mountSessionAudioPlayer,
+  startSessionRecording,
+  stopSessionRecording,
+  subscribeRecordingStatus,
+} from "../sessionAudio.js";
+import {
   buildAyahOptionsHtml,
   buildPageOptionsHtml,
   buildSurahLabel,
@@ -1504,16 +1512,62 @@ function renderStep4Learning(container, active, setStep) {
     st.activeSession.liveViewMode = activeMod;
   });
 
-  stepCleanupFn = mountVoiceRecorder(container.querySelector("#step4-full-rec-slot"), {
-    initialUrl: active.fullRecitationAudioUrl || null,
-    sampleRate: 8000, // 8kHz mono WAV (~16 KB/sec) ideal for full recitation/memorization sessions!
-    label: `Rekaman Full ${activeMod === "tahfidz" ? "Hafalan / Setoran" : "Bacaan Sesi"} (Opsional — Terpisah dari Rekaman Tiap Pin)`,
-    onChange: (url) => {
-      updateStateQuiet((st) => {
-        if (st.activeSession) st.activeSession.fullRecitationAudioUrl = url;
+  const recSlot = container.querySelector("#step4-full-rec-slot");
+  let unsubRec = null;
+  let recTick = null;
+  if (recSlot) {
+    const renderRecBar = () => {
+      const st = getRecordingStatus();
+      const isThisRec = st.recording && st.sessionId === active.id;
+      recSlot.innerHTML = `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-subtle);">
+          <div style="font-size:12.5px;">
+            <strong>🎙️ Rekaman Sesi Utuh (Opus 24kbps • Anti-Hilang)</strong>
+            <div style="color:var(--text-muted); font-size:11.5px;">
+              ${isThisRec
+                ? `<span style="color:#dc2626; font-weight:700;">● Merekam ${formatAudioTime(st.elapsedMs)}</span> • ${st.segmentCount} segmen tersimpan lokal (pin otomatis tersinkron)`
+                : `Rekam dari awal hingga 45+ menit (tersimpan otomatis tiap 5 menit & sinkron dengan pin)`}
+            </div>
+          </div>
+          <button type="button" class="btn ${isThisRec ? "btn-danger" : "btn-primary"} btn-sm" id="btn-toggle-session-rec">
+            ${isThisRec ? "■ Hentikan Rekaman" : "● Mulai Rekam Sesi"}
+          </button>
+        </div>
+      `;
+      recSlot.querySelector("#btn-toggle-session-rec")?.addEventListener("click", async () => {
+        try {
+          if (isThisRec) {
+            await stopSessionRecording();
+            showToast("Rekaman sesi dihentikan & diamankan di perangkat.");
+          } else {
+            await startSessionRecording({
+              sessionId: active.id,
+              studentId: active.studentId,
+              onSegmentSaved: (seg) => {
+                if (seg.dataUrl) {
+                  uploadAudioToDrive(active.studentId, `${active.id}_seg${seg.index}.${seg.ext}`, seg.dataUrl);
+                }
+              },
+            });
+            showToast("Rekaman sesi dimulai — setiap pin otomatis tersinkron ke audio.");
+          }
+          renderRecBar();
+        } catch (err) {
+          showToast(`Gagal mengakses mikrofon: ${err?.message || err}`, "error");
+        }
       });
-    },
-  });
+    };
+    renderRecBar();
+    unsubRec = subscribeRecordingStatus(renderRecBar);
+    recTick = setInterval(() => {
+      const st = getRecordingStatus();
+      if (st.recording && st.sessionId === active.id) renderRecBar();
+    }, 1000);
+  }
+  stepCleanupFn = () => {
+    if (unsubRec) unsubRec();
+    if (recTick) clearInterval(recTick);
+  };
 
   const updatePreviewBadge = (text) => {
     const b = container.querySelector("#step4-range-preview");
@@ -1982,10 +2036,11 @@ function renderStep5Evaluation(container, active, setStep) {
             </div>
           </div>
 
+          <div id="eval-session-player-slot" style="margin-bottom:16px;"></div>
           <div id="eval-pins-section" style="margin-bottom:18px;">
             <div class="row-between" style="margin-bottom:8px;">
               <label class="form-label" style="margin:0;">
-                Pin Template Sesi Ini (${sessionPins.length}) — Tambah Rekaman Suara atau Detail Komentar (Opsional)
+                Pin Koreksi Sesi Ini (${sessionPins.length}) — Lihat Cuplikan, Dengarkan &amp; Tambah Catatan
               </label>
               <span style="font-size:11.5px; color:var(--text-muted);">Detail komentar boleh menyusul setelah Stop Sesi agar siswa tidak menunggu</span>
             </div>
@@ -2001,8 +2056,8 @@ function renderStep5Evaluation(container, active, setStep) {
                          const bk = getBookById(p.bookId);
                          return `
                            <div style="border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--surface-subtle);">
-                             <div class="row-between" style="margin-bottom:8px;">
-                               <div class="row" style="gap:6px;">
+                             <div class="row-between" style="margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+                               <div class="row" style="gap:6px; flex-wrap:wrap;">
                                  <span class="badge badge-neutral" style="font-weight:800;">Pin #${idx + 1}</span>
                                  <span style="font-size:12px; color:var(--text-secondary);">${esc(bk.title)} • Hal. ${p.page}</span>
                                  ${errs
@@ -2012,8 +2067,16 @@ function renderStep5Evaluation(container, active, setStep) {
                                    })
                                    .join("")}
                                </div>
-                               <span style="font-size:11.5px; color:var(--text-muted);">${p.audioDataUrl ? "🎙️ Ada rekaman" : "Belum ada suara"}</span>
+                               <div class="row" style="gap:6px;">
+                                 ${typeof p.audioOffsetMs === "number"
+                                   ? `<button type="button" class="btn btn-primary btn-sm" data-eval-seek-ms="${p.audioOffsetMs}">▶ Dengarkan (${formatAudioTime(p.audioOffsetMs)})</button>`
+                                   : ""}
+                                 <span style="font-size:11.5px; color:var(--text-muted);">${p.audioDataUrl ? "🎙️ Ada rekaman" : (typeof p.audioOffsetMs === "number" ? "Sinkron audio sesi" : "Belum ada suara")}</span>
+                               </div>
                              </div>
+                             ${p.snapshotDataUrl
+                               ? `<img src="${p.snapshotDataUrl}" alt="Cuplikan ayat/huruf pin #${idx + 1}" style="max-width:260px; width:100%; border-radius:8px; border:1px solid var(--border); margin-bottom:8px; display:block;" />`
+                               : ""}
                              <div class="form-group" style="margin-bottom:8px;">
                                <input
                                  type="text"
@@ -2022,7 +2085,7 @@ function renderStep5Evaluation(container, active, setStep) {
                                  data-pin-book="${esc(p.bookId)}"
                                  data-pin-page="${p.page}"
                                  value="${esc(p.note || "")}"
-                                 placeholder="Opsional: detail komentar perbaikan (boleh diisi nanti di Riwayat Sesi)..."
+                                 placeholder="Tambah/edit catatan perbaikan sambil mendengarkan rekaman..."
                                />
                              </div>
                              <div data-eval-pin-voice="${esc(p.id)}" data-pin-book="${esc(p.bookId)}" data-pin-page="${p.page}"></div>
@@ -2089,6 +2152,27 @@ function renderStep5Evaluation(container, active, setStep) {
       },
     });
   });
+
+  const evalPlayerSlot = container.querySelector("#eval-session-player-slot");
+  let evalSessionPlayer = null;
+  if (evalPlayerSlot) {
+    (async () => {
+      const recSt = getRecordingStatus();
+      if (recSt.recording && recSt.sessionId === active.id) {
+        await stopSessionRecording();
+      }
+      evalSessionPlayer = await mountSessionAudioPlayer(evalPlayerSlot, {
+        sessionId: active.id,
+        pins: sessionPins,
+        fallbackUrl: active.fullRecitationAudioUrl || null,
+      });
+      container.querySelectorAll("[data-eval-seek-ms]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          evalSessionPlayer?.seekToMs(Number(btn.dataset.evalSeekMs), 3000);
+        });
+      });
+    })();
+  }
 
   mountVoiceRecorder(container.querySelector("#eval-full-rec-slot"), {
     initialUrl: active.fullRecitationAudioUrl || null,

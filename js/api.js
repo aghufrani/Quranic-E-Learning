@@ -118,12 +118,22 @@ export async function restoreGasSession() {
       state.activeSession = account.activeSession;
       if (account.studentBookAccess) state.studentBookAccess = account.studentBookAccess;
       state.currentUserId = user.id;
-      state.annotations = {};
-      state.tajwidProgress = {};
-      state.activeRoute = user.role === "siswa" && account.activeSession ? "live" : "dashboard";
+      state.annotations = state.annotations || {};
+      state.tajwidProgress = state.tajwidProgress || {};
+      const prevRoute = state.activeRoute;
+      if (user.role === "siswa" && account.activeSession) {
+        state.activeRoute = "live";
+      } else if (user.role === "guru" && account.activeSession?.teacherId === user.id && prevRoute === "session") {
+        state.activeRoute = "session";
+      } else {
+        state.activeRoute = prevRoute || "dashboard";
+      }
     });
     return true;
-  } catch {
+  } catch (err) {
+    const msg = String(err?.message || err || "");
+    const isAuthError = /sesi.*(habis|tidak valid|berakhir|kedaluwarsa)|unauthorized|forbidden|invalid token|token.*(tidak|salah|kosong|expired|invalid)|belum masuk|login ulang|akun sesi tidak ditemukan/i.test(msg);
+    if (!isAuthError && getState().currentUserId) return true;
     updateState((state) => {
       state.authToken = null;
       state.authUserId = null;

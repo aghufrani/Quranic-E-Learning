@@ -223,7 +223,13 @@ function loadState() {
     merged.gasUrl = String(parsed.gasUrl || GAS_WEB_APP_URL);
     // A persisted demo identity is never accepted as a signed-in account.
     merged.authUserId = merged.authToken ? (parsed.authUserId || parsed.currentUserId || null) : null;
-    merged.currentUserId = null;
+    const hasCachedAuthUser = Boolean(
+      merged.authToken &&
+      merged.authUserId &&
+      Array.isArray(merged.users) &&
+      merged.users.some((u) => u && u.id === merged.authUserId)
+    );
+    merged.currentUserId = hasCachedAuthUser ? merged.authUserId : null;
     merged.studentBookAccess = {
       ...Object.fromEntries(INITIAL_BOOKS.map((book) => [book.id, !/^book_ummi_/i.test(book.id)])),
       ...(parsed.studentBookAccess && typeof parsed.studentBookAccess === "object" ? parsed.studentBookAccess : {}),
