@@ -3,6 +3,7 @@ import { esc } from "./ui.js";
 
 const symbols = {
   pan: '<path d="M12 3v18m-4-14 4-4 4 4M8 17l4 4 4-4M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>',
+  pointer: '<circle cx="12" cy="12" r="3" fill="currentColor"/><circle cx="12" cy="12" r="8" stroke-dasharray="3 2"/>',
   dot: '<circle cx="12" cy="12" r="5" fill="currentColor"/>',
   full: '<path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>',
   more: '<path stroke-width="4" d="M5 12h.1m6.9 0h.1m6.9 0h.1"/>',
@@ -66,12 +67,12 @@ export function readerDock(local, editable, canMask, strokes, pins, regions, sha
       </div></div>` : ""}
     <div class="reader-tools">
       ${tool("pan","pan","Geser")}
-      ${editable ? tool("pin","pin","Pin")+tool("pen","pen","Pena")+tool("dot","dot","Titik")+tool("highlighter","highlighter","Stabilo") : ""}
+      ${editable ? tool("pointer","pointer","Tunjuk")+tool("pin","pin","Pin")+tool("pen","pen","Pena")+tool("dot","dot","Titik")+tool("highlighter","highlighter","Stabilo") : ""}
       ${canMask ? `<button data-open="mask" aria-pressed="${mask}" aria-expanded="${local.panel==="mask"}">${icon("eyeOff")}<span>Tirai</span></button>` : ""}
       ${editable ? `<button data-open="more" aria-label="Alat lainnya" aria-expanded="${local.panel==="more"}">${glyph("more")}<span>Lainnya</span></button>` : ""}
       ${sharing ? `<button type="button" data-open="sharing" aria-expanded="${local.panel==="sharing"}">${icon("eye")}<span>Tampilan siswa</span></button>` : ""}
       <button type="button" id="reader-hide-tools" title="Ringkas alat" aria-label="Ringkas alat">${icon("x")}</button>
     </div>
-    <button id="reader-show-tools" aria-label="Tampilkan alat">${icon("sliders")} ${esc({pen:"Pena",pin:"Pin",dot:"Titik",highlighter:"Stabilo",eraser:"Hapus",word:"Kata",ayah:"Ayat",blur:"Kotak"}[local.tool] || "Alat")}</button>
+    <button id="reader-show-tools" aria-label="Tampilkan alat">${icon("sliders")} ${esc({pointer:"Tunjuk",pen:"Pena",pin:"Pin",dot:"Titik",highlighter:"Stabilo",eraser:"Hapus",word:"Kata",ayah:"Ayat",blur:"Kotak"}[local.tool] || "Alat")}</button>
   </div>`;
 }

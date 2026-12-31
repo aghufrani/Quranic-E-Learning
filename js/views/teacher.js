@@ -230,9 +230,10 @@ function startSessionForStudent(teacher, student) {
   const checkInIso = st.studentCheckIns?.[student.id] || nowIso;
   const punctuality = calibratePunctuality(student.id, checkInIso);
 
+  const newSessionId = uid("sess");
   updateState((s) => {
     s.activeSession = {
-      id: uid("sess"),
+      id: newSessionId,
       studentId: student.id,
       teacherId: teacher.id,
       startedAt: nowIso,
@@ -297,7 +298,21 @@ function startSessionForStudent(teacher, student) {
     s.activeRoute = "session";
   });
 
-  showToast(`Sesi pembelajaran bersama ${student.name} dimulai!`);
+  startSessionRecording({
+    sessionId: newSessionId,
+    studentId: student.id,
+    onSegmentSaved: (seg) => {
+      if (seg.dataUrl) {
+        uploadAudioToDrive(student.id, `${newSessionId}_seg${seg.index}.${seg.ext}`, seg.dataUrl);
+      }
+    },
+  })
+    .then(() => {
+      showToast(`Sesi bersama ${student.name} dimulai & rekaman otomatis berjalan.`);
+    })
+    .catch(() => {
+      showToast(`Sesi bersama ${student.name} dimulai (izinkan mikrofon untuk rekaman otomatis).`);
+    });
 }
 
 function renderTeacherDashboard(container, teacher) {

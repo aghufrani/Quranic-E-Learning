@@ -1830,6 +1830,24 @@ export function mountInteractiveReader(
           return;
         }
 
+        if (local.tool === "pointer") {
+          local.isDrawing = true;
+          local.activePoints = [pt];
+          interLayer.setPointerCapture(e.pointerId);
+          if (livePath) {
+            livePath.setAttribute("stroke", "#ef4444");
+            livePath.setAttribute("stroke-width", "3.6");
+            livePath.setAttribute("stroke-linecap", "round");
+            livePath.setAttribute("stroke-opacity", "0.9");
+            livePath.setAttribute("d", `M ${pt.x.toFixed(2)} ${pt.y.toFixed(2)} L ${(pt.x + 0.01).toFixed(2)} ${pt.y.toFixed(2)}`);
+          }
+          if (editable) {
+            lastPreview = performance.now();
+            sendPreview(sessionId, local.bookId, local.page, ["pointer", "#ef4444", [[Math.round(pt.x * 100), Math.round(pt.y * 100)]]]);
+          }
+          return;
+        }
+
         if (local.tool === "pen" || local.tool === "highlighter") {
           local.isDrawing = true;
           local.activePoints = [pt];
@@ -1864,6 +1882,17 @@ export function mountInteractiveReader(
 
         if (!local.isDrawing) return;
         const pt = getRelCoords(e);
+        if (local.tool === "pointer") {
+          local.activePoints = [pt];
+          if (livePath) {
+            livePath.setAttribute("d", `M ${pt.x.toFixed(2)} ${pt.y.toFixed(2)} L ${(pt.x + 0.01).toFixed(2)} ${pt.y.toFixed(2)}`);
+          }
+          if (editable && performance.now() - lastPreview >= 50) {
+            lastPreview = performance.now();
+            sendPreview(sessionId, local.bookId, local.page, ["pointer", "#ef4444", [[Math.round(pt.x * 100), Math.round(pt.y * 100)]]]);
+          }
+          return;
+        }
         const last = local.activePoints[local.activePoints.length - 1];
         if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.35) {
           local.activePoints.push(pt);
@@ -1880,6 +1909,12 @@ export function mountInteractiveReader(
         if (pointer !== e.pointerId) return;
         if (editable && local.isDrawing) sendPreview(sessionId,local.bookId,local.page,null);
         pointer = null;
+        if (local.tool === "pointer") {
+          local.isDrawing = false;
+          local.activePoints = [];
+          livePath?.removeAttribute("d");
+          return;
+        }
         if (e.type === "pointercancel" || e.type === "lostpointercapture") {
           local.blurDragStart = null;
           local.isDrawing = false;
@@ -1959,9 +1994,17 @@ export function mountInteractiveReader(
       const path=$("#live-stroke-path");
       if (!path || !followTeacherMode) return;
       path.removeAttribute("d");
-      if (!stroke || !studentSeesInk()) return;
+      if (!stroke || (!studentSeesInk() && stroke[0] !== "pointer")) return;
       const [tool,color,points]=stroke;
       path.setAttribute("stroke", /^#[0-9a-f]{3,8}$/i.test(color)?color:"#ef4444");
+      path.setAttribute("stroke-linecap", "round");
+      if (tool === "pointer" && points?.[0]) {
+        const [x, y] = points[0];
+        path.setAttribute("stroke-width", "3.6");
+        path.setAttribute("stroke-opacity", "0.9");
+        path.setAttribute("d", `M ${x / 100} ${y / 100} L ${(x / 100) + 0.01} ${y / 100}`);
+        return;
+      }
       path.setAttribute("stroke-width",tool==="highlighter"?"3.2":"0.7");
       path.setAttribute("stroke-opacity",tool==="highlighter"?"0.34":"0.9");
       path.setAttribute("d",points.map(([x,y],i)=>(i?"L":"M")+(x/100)+" "+(y/100)).join(" "));
