@@ -41,6 +41,7 @@ import { saveAnnotationToDrive, uploadAudioToDrive } from "../api.js";
 import {
   formatAudioTime,
   getRecordingStatus,
+  getSessionPlayableDataUrl,
   mountSessionAudioPlayer,
   startSessionRecording,
   stopSessionRecording,
@@ -67,7 +68,7 @@ import {
   isIqroBook,
   isUmmiBook,
 } from "../bookCalibration.js";
-import { mountInteractiveReader } from "../reader.js?v=20261231d";
+import { mountInteractiveReader } from "../reader.js?v=20261231e";
 import {
   categoryMeta,
   esc,
@@ -2176,10 +2177,18 @@ function renderStep5Evaluation(container, active, setStep) {
       if (recSt.recording && recSt.sessionId === active.id) {
         await stopSessionRecording();
       }
+      const playableUrl = await getSessionPlayableDataUrl(active.id);
+      if (playableUrl) {
+        updateStateQuiet((st) => {
+          if (st.activeSession && st.activeSession.id === active.id) {
+            st.activeSession.fullRecitationAudioUrl = playableUrl;
+          }
+        });
+      }
       evalSessionPlayer = await mountSessionAudioPlayer(evalPlayerSlot, {
         sessionId: active.id,
         pins: sessionPins,
-        fallbackUrl: active.fullRecitationAudioUrl || null,
+        fallbackUrl: playableUrl || active.fullRecitationAudioUrl || null,
       });
       container.querySelectorAll("[data-eval-seek-ms]").forEach((btn) => {
         btn.addEventListener("click", () => {

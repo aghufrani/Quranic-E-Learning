@@ -1,5 +1,5 @@
 import { sendPreview } from "./liveBoard.js";
-import { getCurrentAudioOffsetMs, formatAudioTime } from "./sessionAudio.js";
+import { getCurrentAudioOffsetMs, formatAudioTime, playSessionAudioAt } from "./sessionAudio.js";
 import { readerHeader, readerDock } from "./readerControls.js";
 import { pageWords, verseLinks, wordAt, toggleGroup, maskMarkup, pagePoint } from "./mushafMask.js";
 import { icon } from "./icons.js";
@@ -1296,6 +1296,15 @@ export function mountInteractiveReader(
                             : ""
                         }
                         ${
+                          typeof selectedPin.audioOffsetMs === "number"
+                            ? `<div style="margin-bottom:8px;">
+                                 <button type="button" class="btn btn-primary btn-sm" id="btn-play-pin-synced-audio">
+                                   ▶ Dengarkan Momen Rekaman Guru (${formatAudioTime(selectedPin.audioOffsetMs)})
+                                 </button>
+                               </div>`
+                            : ""
+                        }
+                        ${
                           selectedPin.audioDataUrl
                             ? `<div class="audio-pill">
                                  <span style="font-size:12px; font-weight:700; color:var(--primary);">Contoh Bacaan Guru (Pin):</span>
@@ -1785,6 +1794,20 @@ export function mountInteractiveReader(
 
     container.querySelector("#btn-detail-edit-pin")?.addEventListener("click", () => {
       if (local.selectedPinId) openEditPinModal(local.selectedPinId);
+    });
+
+    container.querySelector("#btn-play-pin-synced-audio")?.addEventListener("click", async () => {
+      if (!selectedPin || typeof selectedPin.audioOffsetMs !== "number") return;
+      const st = getState();
+      const matchedSess = st.sessions.find((s) => s.id === selectedPin.sessionId) ||
+        (st.activeSession?.id === selectedPin.sessionId ? st.activeSession : null);
+      const ok = await playSessionAudioAt(
+        selectedPin.sessionId,
+        selectedPin.audioOffsetMs,
+        matchedSess?.fullRecitationAudioUrl || null,
+        3000
+      );
+      if (!ok) showToast("Rekaman sesi belum tersedia di perangkat ini.");
     });
 
     container.querySelector("#close-selected-pin")?.addEventListener("click", () => {

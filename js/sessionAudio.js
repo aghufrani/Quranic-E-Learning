@@ -332,3 +332,59 @@ export async function mountSessionAudioPlayer(container, { sessionId, pins = [],
     },
   };
 }
+
+// Returns a compact Data URL for sessions up to ~2.5 MB (approx. 14 min at 24kbps Opus)
+// so student/parent devices can play the full recording immediately from the session record.
+export async function getSessionPlayableDataUrl(sessionId, maxBytes = 2500000) {
+  const segments = await getSessionAudioSegments(sessionId);
+  if (!segments.length) return null;
+  const totalBytes = segments.reduce((sum, s) => sum + (s.blob?.size || 0), 0);
+  if (totalBytes <= 0 || totalBytes > maxBytes) return null;
+  const mime = segments[0].mimeType || "audio/webm";
+  const merged = new Blob(segments.map((s) => s.blob), { type: mime });
+  return blobToDataUrl(merged);
+}
+
+let activePinAudio = null;
+export async function playSessionAudioAt(sessionId, offsetMs, fallbackUrl = null, preRollMs = 3000) {
+  if (activePinAudio) {
+    try { activePinAudio.pause(); } catch { /* ignore */ }
+    activePinAudio = null;
+  }
+  const segments = await getSessionAudioSegments(sessionId);
+  const targetMs = Math.max(0, (Number(offsetMs) || 0) - preRollMs);
+  let src = fallbackUrl;
+  let seekSec = targetMs / 1000;
+  let revokeUrl = null;
+
+  if (segments.length) {
+    let acc = 0;
+    let chosen = segments[segments.length - 1];
+    let localMs = 0;
+    for (const seg of segments) {
+      const dur = seg.durationMs || 300000;
+      if (targetMs <= acc + dur) {
+        chosen = seg;
+        localMs = Math.max(0, targetMs - acc);
+        break;
+      }
+      acc += dur;
+    }
+    revokeUrl = URL.createObjectURL(chosen.blob);
+    src = revokeUrl;
+    seekSec = localMs / 1000;
+  }
+  if (!src) return false;
+
+  const audio = new Audio(src);
+  activePinAudio = audio;
+  audio.addEventListener("loadedmetadata", () => {
+    try { audio.currentTime = Math.min(audio.duration || seekSec, seekSec); } catch { /* ignore */ }
+    audio.play().catch(() => {});
+  }, { once: true });
+  audio.addEventListener("ended", () => {
+    if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+  }, { once: true });
+  audio.load();
+  return true;
+}
