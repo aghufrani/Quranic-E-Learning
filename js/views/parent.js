@@ -16,7 +16,7 @@ import {
   summarizePinErrors,
   updateState,
 } from "../store.js";
-import { mountInteractiveReader } from "../reader.js?v=20261231c";
+import { mountInteractiveReader } from "../reader.js?v=20261231d";
 import { categoryMeta, esc, gradeBadge, modeBadge, openImageLightbox } from "../ui.js";
 
 let selectedChildId = null;

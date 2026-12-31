@@ -1,7 +1,7 @@
 import { syncFastPage, preserveFastPage } from "./firebaseLive.js";
 import { flushArchives } from "./archives.js";
 // Main Application Shell, Router, Sidebar Navigation & Quick Role Switcher
-import { leaveReader } from "./reader.js?v=20261231c";
+import { leaveReader } from "./reader.js?v=20261231d";
 import { icon } from "./icons.js";
 import { getCurrentUser, getState, subscribe, updateState, updateStateRemote } from "./store.js";
 import { clearActiveSession, fetchActiveSession, fetchActiveSessionRecord, logoutFromGas, publishActiveSession, reportStudentFullscreenExit, restoreGasSession } from "./api.js";

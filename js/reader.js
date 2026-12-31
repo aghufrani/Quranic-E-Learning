@@ -831,7 +831,8 @@ export function mountInteractiveReader(
     paper.style.width = side ? `${100 * local.pageRatio}%` : "100%";
     paper.style.height = side ? `${100 / local.pageRatio}%` : "100%";
     paper.style.setProperty("--angle", rot + "deg");
-    $("#reader-fit").textContent = Math.round(local.zoom * 100) + "%";
+    const fitLbl = $("#reader-fit");
+    if (fitLbl) fitLbl.textContent = Math.round(local.zoom * 100) + "%";
   }
 
   function zoomTo(next, focusX, focusY) {
@@ -1596,8 +1597,10 @@ export function mountInteractiveReader(
       const ink = data().strokes || [];
       $("#saved-strokes").innerHTML = strokesToSvgMarkup(ink);
       $("#live-stroke-path").removeAttribute("d");
-      $("#reader-undo-stroke").disabled = !ink.length;
-      $("#reader-clear-strokes").hidden = !ink.length;
+      const undoBtn = $("#reader-undo-stroke");
+      const clearBtn = $("#reader-clear-strokes");
+      if (undoBtn) undoBtn.disabled = !ink.length;
+      if (clearBtn) clearBtn.hidden = !ink.length;
     }
     $("#reader-undo-stroke")?.addEventListener("click", () => {
       persistPageData(p => p.strokes.pop());
