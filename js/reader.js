@@ -1400,19 +1400,21 @@ export function mountInteractiveReader(
     container.classList.toggle("tools-collapsed", local.collapsed);
     container.classList.toggle("has-tools", !!$(".reader-dock"));
     const full = $("#reader-full");
-    if (fullReader === container) {
-      full.setAttribute("aria-label","Keluar dari layar penuh");
-      full.title = "Keluar dari layar penuh";
+    if (full) {
+      if (fullReader === container) {
+        full.setAttribute("aria-label","Keluar dari layar penuh");
+        full.title = "Keluar dari layar penuh";
+      }
+      full.onclick = () => setFullScreen(container, fullReader !== container);
+      // Pada layar sentuh, klik berikutnya setelah drag bisa dibatalkan browser.
+      full.addEventListener("touchend", e => {
+        if (!e.cancelable || e.touches.length) return;
+        const t = e.changedTouches[0];
+        if (!full.contains(document.elementFromPoint(t.clientX,t.clientY))) return;
+        e.preventDefault();
+        full.click();
+      }, {passive:false});
     }
-    full.onclick = () => setFullScreen(container, fullReader !== container);
-    // Pada layar sentuh, klik berikutnya setelah drag bisa dibatalkan browser.
-    full.addEventListener("touchend", e => {
-      if (!e.cancelable || e.touches.length) return;
-      const t = e.changedTouches[0];
-      if (!full.contains(document.elementFromPoint(t.clientX,t.clientY))) return;
-      e.preventDefault();
-      full.click();
-    }, {passive:false});
     layoutPage();
 
     // ----- Bind Toolbar Navigation (when not in followTeacherMode) -----
@@ -1495,9 +1497,12 @@ export function mountInteractiveReader(
 
     container.querySelector("#reader-rot-ccw")?.addEventListener("click", () => setRotation(-90));
     container.querySelector("#reader-rot-cw")?.addEventListener("click", () => setRotation(90));
-    $("#reader-zoom-out").onclick = () => zoomTo(local.zoom-0.25);
-    $("#reader-zoom-in").onclick = () => zoomTo(local.zoom+0.25);
-    $("#reader-fit").onclick = () => zoomTo(1);
+    const zoomOutBtn = $("#reader-zoom-out");
+    const zoomInBtn = $("#reader-zoom-in");
+    const fitBtn = $("#reader-fit");
+    if (zoomOutBtn) zoomOutBtn.onclick = () => zoomTo(local.zoom-0.25);
+    if (zoomInBtn) zoomInBtn.onclick = () => zoomTo(local.zoom+0.25);
+    if (fitBtn) fitBtn.onclick = () => zoomTo(1);
 
     container.querySelector("#reader-search-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
