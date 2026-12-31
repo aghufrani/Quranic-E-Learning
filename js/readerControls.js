@@ -68,12 +68,12 @@ export function readerDock(local, editable, canMask, strokes, pins, regions, sha
       </div></div>` : ""}
     <div class="reader-tools">
       ${tool("pan","pan","Geser")}
-      ${editable ? tool("pointer","pointer","Tunjuk")+tool("pin","pin","Pin")+tool("pen","pen","Pena")+tool("dot","dot","Titik")+tool("highlighter","highlighter","Stabilo") : ""}
+      ${editable ? tool("pointer","pointer","Laser")+tool("pin","pin","Pin")+tool("pen","pen","Pena")+tool("dot","dot","Titik")+tool("highlighter","highlighter","Stabilo") : ""}
       ${canMask ? `<button data-open="mask" aria-pressed="${mask}" aria-expanded="${local.panel==="mask"}">${icon("eyeOff")}<span>Tirai</span></button>` : ""}
       ${editable ? `<button data-open="more" aria-label="Alat lainnya" aria-expanded="${local.panel==="more"}">${glyph("more")}<span>Lainnya</span></button>` : ""}
       ${sharing ? `<button type="button" data-open="sharing" aria-expanded="${local.panel==="sharing"}">${icon("eye")}<span>Tampilan siswa</span></button>` : ""}
       <button type="button" id="reader-hide-tools" title="Ringkas alat" aria-label="Ringkas alat">${icon("x")}</button>
     </div>
-    <button id="reader-show-tools" aria-label="Tampilkan alat">${icon("sliders")} ${esc({pointer:"Tunjuk",pen:"Pena",pin:"Pin",dot:"Titik",highlighter:"Stabilo",eraser:"Hapus",word:"Kata",ayah:"Ayat",blur:"Kotak"}[local.tool] || "Alat")}</button>
+    <button id="reader-show-tools" aria-label="Tampilkan alat">${icon("sliders")} ${esc({pointer:"Laser",pen:"Pena",pin:"Pin",dot:"Titik",highlighter:"Stabilo",eraser:"Hapus",word:"Kata",ayah:"Ayat",blur:"Kotak"}[local.tool] || "Alat")}</button>
   </div>`;
 }
