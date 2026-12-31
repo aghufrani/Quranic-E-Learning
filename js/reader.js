@@ -1153,14 +1153,23 @@ export function mountInteractiveReader(
                </div>
              </div>
              </details>`
-          : `<div class="follow-title">${icon("radio")} ${esc(book.title)} · Mengikuti guru</div>`
+          : ""
       }
 
       <div id="pdf-search-results-slot"></div>
 
       <div class="${followTeacherMode ? "follow-layout" : "reader-layout"}">
         <div class="reader-column">
-          ${readerHeader(local,followTeacherMode)}
+          ${followTeacherMode ? "" : readerHeader(local, false, (() => {
+            if (!editable || book.id !== "book_quran") return "";
+            const curS = getSurahForPdfPage(local.page) || getSurahByNum(1);
+            return `<span class="reader-divider"></span>
+              <select id="reader-bar-surah" aria-label="Pilih Surat" title="Pindah Surat" style="max-width:135px; height:28px; font-size:12px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text-primary); padding:0 4px;">
+                ${buildSurahOptionsHtml(curS?.num || 1)}
+              </select>
+              <input type="number" inputmode="numeric" id="reader-bar-ayah" aria-label="Ayat" title="Nomor Ayat" min="1" max="${curS?.ayahs || 286}" value="1" style="width:48px; height:28px; font-size:12px; text-align:center; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text-primary);">
+              <button type="button" id="reader-bar-go-ayah" title="Pindah ke Surat & Ayat" style="font-size:12px; padding:0 8px;">Ke</button>`;
+          })())}
           <div class="reader-view">
           <div class="book-stage-outer">
             <div class="book-page-frame" id="book-page-frame">
@@ -1299,9 +1308,9 @@ export function mountInteractiveReader(
               : ""
           }
 
-          <div class="reader-hint">${followTeacherMode ? "Halaman dan tirai mengikuti guru." :
+          ${followTeacherMode ? "" : `<div class="reader-hint">${
             editable ? "Geser untuk membaca. Ketuk pin untuk mengedit, tahan dan geser untuk memindahkannya." :
-            "Ketuk pin untuk membaca koreksi dan mendengar contoh guru."}</div>
+            "Ketuk pin untuk membaca koreksi dan mendengar contoh guru."}</div>`}
         </div>
 
         ${
@@ -1431,6 +1440,25 @@ export function mountInteractiveReader(
     });
 
     container.querySelector("#reader-page-dropdown")?.addEventListener("change", (e) => goToPage(Number(e.target.value)));
+    const barSurah = container.querySelector("#reader-bar-surah");
+    const barAyah = container.querySelector("#reader-bar-ayah");
+    const jumpBarSurahAyah = () => {
+      if (!barSurah) return;
+      const sNum = Number(barSurah.value) || 1;
+      const sInfo = getSurahByNum(sNum);
+      const aNum = Math.max(1, Math.min(sInfo?.ayahs || 286, Number(barAyah?.value) || 1));
+      if (barAyah && sInfo) barAyah.max = String(sInfo.ayahs);
+      const targetPg = getCalibratedQuranPdfPage(sNum, aNum);
+      if (targetPg) goToPage(targetPg);
+    };
+    barSurah?.addEventListener("change", () => {
+      if (barAyah) barAyah.value = "1";
+      jumpBarSurahAyah();
+    });
+    container.querySelector("#reader-bar-go-ayah")?.addEventListener("click", jumpBarSurahAyah);
+    barAyah?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); jumpBarSurahAyah(); }
+    });
     container.querySelector("#reader-iqro-jilid")?.addEventListener("change", (e) => {
       const j = Number(e.target.value);
       const info = getIqroJilidInfo(j);

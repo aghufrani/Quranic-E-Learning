@@ -13,7 +13,7 @@ const glyph = name => symbols[name]
   ? `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" aria-hidden="true">${symbols[name]}</svg>`
   : icon(name);
 
-export function readerHeader(local, follow) {
+export function readerHeader(local, follow, surahNavHtml = "") {
   const action = (id, symbol, title) =>
     `<button type="button" id="reader-${id}" title="${title}" aria-label="${title}">${glyph(symbol)}</button>`;
   return `<div class="reader-bar">
@@ -21,7 +21,8 @@ export function readerHeader(local, follow) {
       ${action("prev-page", "chevronLeft", "Halaman sebelumnya")}
       <label><input type="number" inputmode="numeric" id="reader-page-input" aria-label="Halaman PDF" min="1" value="${local.page}">
       <span id="reader-total-pages">/ ${local.totalPages || "…"}</span></label>
-      ${action("next-page", "chevronRight", "Halaman berikutnya")}`}
+      ${action("next-page", "chevronRight", "Halaman berikutnya")}
+      ${surahNavHtml}`}
     <span class="reader-divider"></span>
     ${action("zoom-out", "zoomOut", "Perkecil")}
     <button type="button" id="reader-fit" title="Pas lebar halaman" aria-label="Pas lebar halaman">${Math.round(local.zoom*100)}%</button>
