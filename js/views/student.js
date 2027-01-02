@@ -24,7 +24,7 @@ import {
 import { ensureAllStudentAnnotationsLoaded } from "../api.js";
 import { mountSessionAudioPlayer, playSessionAudioAt, resolveMediaDataUrl } from "../sessionAudio.js";
 import { mountPinDirectory } from "../pinDirectory.js";
-import { mountInteractiveReader } from "../reader.js?v=20270102c";
+import { mountInteractiveReader } from "../reader.js?v=20270102d";
 import { categoryMeta, esc, gradeBadge, modeBadge, showToast } from "../ui.js";
 
 let reviewContext = {

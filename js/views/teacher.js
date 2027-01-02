@@ -44,7 +44,6 @@ import {
   saveAnnotationToDrive,
   uploadAudioToDrive,
 } from "../api.js";
-import { endLiveSessionSync } from "../app.js";
 import {
   flushPendingAudioUploads,
   formatAudioTime,
@@ -79,7 +78,7 @@ import {
   isIqroBook,
   isUmmiBook,
 } from "../bookCalibration.js";
-import { mountInteractiveReader } from "../reader.js?v=20270102c";
+import { mountInteractiveReader } from "../reader.js?v=20270102d";
 import {
   categoryMeta,
   esc,
@@ -685,7 +684,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
 
   container.querySelector("#btn-cancel-session")?.addEventListener("click", () => {
     if (!confirm("Batalkan sesi ini? Draf evaluasi dan penilaian lisan tidak akan diterbitkan.")) return;
-    endLiveSessionSync(active.studentId, active.id);
+    window.__endLiveSessionSync?.(active.studentId, active.id);
     stopSessionRecording().catch(() => {});
     updateState((st) => {
       st.activeSession = null;
