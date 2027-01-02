@@ -121,6 +121,13 @@ const recState = {
   segmentStartedAt: 0,
   segmentStartOffsetMs: 0,
   stream: null,
+  micStream: null,
+  systemStream: null,
+  audioCtx: null,
+  audioDest: null,
+  micSource: null,
+  systemSource: null,
+  hasSystemAudio: false,
   recorder: null,
   chunks: [],
   sliceTimer: null,
@@ -153,6 +160,7 @@ export function getRecordingStatus() {
     elapsedMs,
     segmentCount: recState.segmentIndex,
     startedAt: recState.startedAt,
+    hasSystemAudio: recState.hasSystemAudio,
   };
 }
 
@@ -336,10 +344,30 @@ export async function startSessionRecording({ sessionId, studentId, onSegmentSav
   const existing = await getSessionAudioSegments(sessionId);
   const existingDuration = existing.reduce((sum, seg) => sum + (seg.durationMs || 0), 0);
 
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  // Disable echoCancellation & noiseSuppression so student's voice (in-room or via speaker)
+  // is NOT filtered out as echo/background noise by Chrome.
+  const micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
   });
   const mimeType = pickSupportedMimeType();
+
+  let recordStream = micStream;
+  let audioCtx = null;
+  let audioDest = null;
+  let micSource = null;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      audioCtx = new AudioCtx();
+      if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
+      audioDest = audioCtx.createMediaStreamDestination();
+      micSource = audioCtx.createMediaStreamSource(micStream);
+      micSource.connect(audioDest);
+      recordStream = audioDest.stream;
+    }
+  } catch (err) {
+    console.warn("AudioContext mixer tidak tersedia, menggunakan stream mikrofon langsung:", err?.message || err);
+  }
 
   recState.recording = true;
   recState.sessionId = sessionId;
@@ -347,10 +375,74 @@ export async function startSessionRecording({ sessionId, studentId, onSegmentSav
   recState.startedAt = Date.now();
   recState.baseOffsetMs = existingDuration;
   recState.segmentIndex = existing.length;
-  recState.stream = stream;
+  recState.micStream = micStream;
+  recState.systemStream = null;
+  recState.audioCtx = audioCtx;
+  recState.audioDest = audioDest;
+  recState.micSource = micSource;
+  recState.systemSource = null;
+  recState.hasSystemAudio = false;
+  recState.stream = recordStream;
   recState.onSegmentSaved = onSegmentSaved || null;
 
   startNewMediaRecorderSlice(mimeType);
+  notifyRecListeners();
+  return getRecordingStatus();
+}
+
+export function detachSystemAudioFromRecording() {
+  if (recState.systemSource) {
+    try { recState.systemSource.disconnect(); } catch { /* ignore */ }
+    recState.systemSource = null;
+  }
+  if (recState.systemStream) {
+    try { recState.systemStream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    recState.systemStream = null;
+  }
+  recState.hasSystemAudio = false;
+  notifyRecListeners();
+}
+
+export async function attachSystemAudioToRecording() {
+  if (!recState.recording) {
+    throw new Error("Mulai rekaman sesi terlebih dahulu sebelum menambahkan audio siswa.");
+  }
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    throw new Error("Browser ini belum mendukung tangkapan audio tab/sistem. Gunakan speaker tanpa headset agar suara siswa masuk ke mikrofon.");
+  }
+  if (!recState.audioCtx || !recState.audioDest) {
+    throw new Error("Mixer audio tidak aktif pada perangkat ini.");
+  }
+
+  detachSystemAudioFromRecording();
+
+  const systemStream = await navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
+
+  const audioTracks = systemStream.getAudioTracks();
+  if (!audioTracks.length) {
+    try { systemStream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    throw new Error("Audio tab/sistem tidak dicentang. Saat memilih tab Meet/Zoom/WA, pastikan centang 'Bagikan audio tab' (Share tab audio).");
+  }
+
+  if (recState.audioCtx.state === "suspended") {
+    await recState.audioCtx.resume().catch(() => {});
+  }
+
+  const audioOnlyStream = new MediaStream(audioTracks);
+  const systemSource = recState.audioCtx.createMediaStreamSource(audioOnlyStream);
+  systemSource.connect(recState.audioDest);
+
+  recState.systemStream = systemStream;
+  recState.systemSource = systemSource;
+  recState.hasSystemAudio = true;
+
+  audioTracks[0].onended = () => {
+    detachSystemAudioFromRecording();
+  };
+
   notifyRecListeners();
   return getRecordingStatus();
 }
@@ -406,10 +498,32 @@ export async function stopSessionRecording() {
       recState.pendingFlush = null;
     }
   } finally {
+    if (recState.systemSource) {
+      try { recState.systemSource.disconnect(); } catch { /* ignore */ }
+      recState.systemSource = null;
+    }
+    if (recState.micSource) {
+      try { recState.micSource.disconnect(); } catch { /* ignore */ }
+      recState.micSource = null;
+    }
+    if (recState.systemStream) {
+      try { recState.systemStream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+      recState.systemStream = null;
+    }
+    if (recState.micStream) {
+      try { recState.micStream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+      recState.micStream = null;
+    }
     if (recState.stream) {
       try { recState.stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
       recState.stream = null;
     }
+    if (recState.audioCtx) {
+      try { recState.audioCtx.close().catch(() => {}); } catch { /* ignore */ }
+      recState.audioCtx = null;
+    }
+    recState.audioDest = null;
+    recState.hasSystemAudio = false;
     recState.recorder = null;
     notifyRecListeners();
   }

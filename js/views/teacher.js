@@ -45,6 +45,8 @@ import {
   uploadAudioToDrive,
 } from "../api.js";
 import {
+  attachSystemAudioToRecording,
+  detachSystemAudioFromRecording,
   flushPendingAudioUploads,
   formatAudioTime,
   getRecordingStatus,
@@ -78,7 +80,7 @@ import {
   isIqroBook,
   isUmmiBook,
 } from "../bookCalibration.js";
-import { mountInteractiveReader } from "../reader.js?v=20270102d";
+import { mountInteractiveReader } from "../reader.js?v=20270102e";
 import {
   categoryMeta,
   esc,
@@ -1629,26 +1631,52 @@ function renderStep4Learning(container, active, setStep) {
     const renderRecBar = () => {
       const st = getRecordingStatus();
       const isThisRec = st.recording && st.sessionId === active.id;
-      if (renderedRecState === isThisRec) {
+      const hasSys = Boolean(st.hasSystemAudio);
+      const stateKey = `${isThisRec}:${hasSys}`;
+      if (renderedRecState === stateKey) {
         updateRecText();
         return;
       }
-      renderedRecState = isThisRec;
+      renderedRecState = stateKey;
+      const canCaptureTab = Boolean(navigator.mediaDevices?.getDisplayMedia);
       recSlot.innerHTML = `
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-subtle);">
           <div style="font-size:12.5px;">
             <strong>🎙️ Rekaman Sesi Utuh (Opus 24kbps • Anti-Hilang)</strong>
             <div style="color:var(--text-muted); font-size:11.5px;">
               ${isThisRec
-                ? `<span style="color:#dc2626; font-weight:700;">● Merekam <span id="rec-elapsed-text">${formatAudioTime(st.elapsedMs)}</span></span> • <span id="rec-seg-count">${st.segmentCount}</span> segmen tersimpan lokal (pin otomatis tersinkron)`
+                ? `<span style="color:#dc2626; font-weight:700;">● Merekam <span id="rec-elapsed-text">${formatAudioTime(st.elapsedMs)}</span></span> • <span id="rec-seg-count">${st.segmentCount}</span> segmen${hasSys ? ` • <span style="color:var(--accent); font-weight:600;">🔊 Suara Siswa (Meet/Zoom) Aktif</span>` : " • Mikrofon Guru (speaker/ruangan ikut terekam)"}`
                 : `Rekam dari awal hingga 45+ menit (tersimpan otomatis tiap 5 menit &amp; sinkron dengan pin)`}
             </div>
           </div>
-          <button type="button" class="btn ${isThisRec ? "btn-danger" : "btn-primary"} btn-sm" id="btn-toggle-session-rec">
-            ${isThisRec ? "■ Hentikan Rekaman" : "● Mulai Rekam Sesi"}
-          </button>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            ${isThisRec && canCaptureTab ? `
+              <button type="button" class="btn ${hasSys ? "btn-soft" : "btn-outline"} btn-sm" id="btn-toggle-sys-audio" title="Gabungkan audio dari tab Google Meet / Zoom / WhatsApp Web agar suara siswa terekam jernih meski memakai headset">
+                ${hasSys ? "🔊 Putus Audio Meet/Zoom" : "🔊 + Suara Siswa (Meet/Zoom)"}
+              </button>
+            ` : ""}
+            <button type="button" class="btn ${isThisRec ? "btn-danger" : "btn-primary"} btn-sm" id="btn-toggle-session-rec">
+              ${isThisRec ? "■ Hentikan Rekaman" : "● Mulai Rekam Sesi"}
+            </button>
+          </div>
         </div>
       `;
+      recSlot.querySelector("#btn-toggle-sys-audio")?.addEventListener("click", async () => {
+        try {
+          if (hasSys) {
+            detachSystemAudioFromRecording();
+            showToast("Audio tab/sistem diputus. Rekaman mikrofon tetap berjalan.");
+          } else {
+            await attachSystemAudioToRecording();
+            showToast("Suara siswa (Meet/Zoom/tab) berhasil digabungkan ke rekaman sesi!");
+          }
+          renderRecBar();
+        } catch (err) {
+          if (err?.name !== "NotAllowedError") {
+            showToast(err?.message || "Gagal menangkap audio tab/sistem.", "error");
+          }
+        }
+      });
       recSlot.querySelector("#btn-toggle-session-rec")?.addEventListener("click", async () => {
         try {
           if (isThisRec) {
