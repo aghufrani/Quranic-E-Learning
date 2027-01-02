@@ -113,6 +113,7 @@ export async function resolveMediaDataUrl(studentId, fileId, inlineDataUrl = nul
 // Active module-level recording state (survives step navigation re-renders)
 const recState = {
   recording: false,
+  role: "guru",
   sessionId: null,
   studentId: null,
   startedAt: 0,
@@ -156,6 +157,7 @@ export function getRecordingStatus() {
     : recState.baseOffsetMs;
   return {
     recording: recState.recording,
+    role: recState.role,
     sessionId: recState.sessionId,
     elapsedMs,
     segmentCount: recState.segmentIndex,
@@ -201,19 +203,22 @@ export async function getSessionAudioManifest(sessionId) {
     .sort((a, b) => a.index - b.index);
 }
 
-async function flushCurrentSegment(mimeType, sessionId, studentId, startOffsetMs, startedAt) {
+async function flushCurrentSegment(mimeType, sessionId, studentId, startOffsetMs, startedAt, role = "guru") {
   if (!recState.chunks.length || !sessionId) return null;
   const blob = new Blob(recState.chunks, { type: mimeType || "audio/webm" });
   recState.chunks = [];
   const durationMs = Math.max(500, Date.now() - startedAt);
   const idx = recState.segmentIndex++;
   const ext = (mimeType || "").includes("mp4") ? "m4a" : "webm";
+  const track = role === "siswa" ? "siswa" : "guru";
+  const safeOffset = Math.max(0, Math.round(startOffsetMs || 0));
   const record = {
-    id: `${sessionId}_seg_${idx}`,
+    id: track === "siswa" ? `${sessionId}_student_seg_${idx}` : `${sessionId}_seg_${idx}`,
     sessionId,
     studentId,
+    track,
     index: idx,
-    startOffsetMs: Math.max(0, startOffsetMs),
+    startOffsetMs: safeOffset,
     durationMs,
     mimeType: blob.type || mimeType || "audio/webm",
     ext,
@@ -224,17 +229,22 @@ async function flushCurrentSegment(mimeType, sessionId, studentId, startOffsetMs
   };
   await saveAudioSegment(record);
 
+  const fileName = track === "siswa"
+    ? `${sessionId}_student_seg${idx}_off${safeOffset}.${ext}`
+    : `${sessionId}_seg${idx}.${ext}`;
+
   const uploadTask = (async () => {
     try {
       const dataUrl = await blobToDataUrl(blob);
       const res = typeof recState.onSegmentSaved === "function"
-        ? await recState.onSegmentSaved({ ...record, dataUrl })
-        : await uploadAudioToDrive(studentId, `${sessionId}_seg${idx}.${ext}`, dataUrl);
+        ? await recState.onSegmentSaved({ ...record, fileName, dataUrl })
+        : await uploadAudioToDrive(studentId, fileName, dataUrl);
       if (res?.ok && res.fileId) {
         record.driveFileId = res.fileId;
         await saveAudioSegment(record);
         const manifestEntry = {
           index: idx,
+          track,
           fileId: res.fileId,
           startOffsetMs: record.startOffsetMs,
           durationMs: record.durationMs,
@@ -304,6 +314,7 @@ function startNewMediaRecorderSlice(mimeType) {
   const mr = new MediaRecorder(recState.stream, options);
   const sliceSessionId = recState.sessionId;
   const sliceStudentId = recState.studentId;
+  const sliceRole = recState.role;
   const sliceStartedAt = Date.now();
   const sliceStartOffsetMs = recState.baseOffsetMs + Math.max(0, sliceStartedAt - recState.startedAt);
   recState.recorder = mr;
@@ -319,7 +330,8 @@ function startNewMediaRecorderSlice(mimeType) {
       sliceSessionId,
       sliceStudentId,
       sliceStartOffsetMs,
-      sliceStartedAt
+      sliceStartedAt,
+      sliceRole
     );
     recState.pendingFlush = flushPromise;
     if (recState.recording && recState.stream) {
@@ -336,44 +348,57 @@ function startNewMediaRecorderSlice(mimeType) {
   }, SEGMENT_DURATION_MS);
 }
 
-export async function startSessionRecording({ sessionId, studentId, onSegmentSaved } = {}) {
+export async function startSessionRecording({ sessionId, studentId, role = "guru", sessionStartedAt = null, onSegmentSaved } = {}) {
   if (!sessionId) throw new Error("ID sesi diperlukan untuk merekam.");
-  if (recState.recording && recState.sessionId === sessionId) return getRecordingStatus();
+  const normalizedRole = role === "siswa" ? "siswa" : "guru";
+  if (recState.recording && recState.sessionId === sessionId && recState.role === normalizedRole) return getRecordingStatus();
   if (recState.recording) await stopSessionRecording();
 
-  const existing = await getSessionAudioSegments(sessionId);
+  const existingAll = await getSessionAudioSegments(sessionId);
+  const existing = existingAll.filter((seg) => (seg.track || "guru") === normalizedRole);
   const existingDuration = existing.reduce((sum, seg) => sum + (seg.durationMs || 0), 0);
 
-  // Disable echoCancellation & noiseSuppression so student's voice (in-room or via speaker)
-  // is NOT filtered out as echo/background noise by Chrome.
-  const micStream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
-  });
+  // For student device: enable echoCancellation so student's mic captures clean student voice without echoing teacher.
+  // For teacher device: disable echoCancellation/noiseSuppression so in-room or speaker audio isn't filtered out.
+  const audioConstraints = normalizedRole === "siswa"
+    ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    : { echoCancellation: false, noiseSuppression: false, autoGainControl: true };
+
+  const micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
   const mimeType = pickSupportedMimeType();
 
   let recordStream = micStream;
   let audioCtx = null;
   let audioDest = null;
   let micSource = null;
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (AudioCtx) {
-      audioCtx = new AudioCtx();
-      if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
-      audioDest = audioCtx.createMediaStreamDestination();
-      micSource = audioCtx.createMediaStreamSource(micStream);
-      micSource.connect(audioDest);
-      recordStream = audioDest.stream;
+  if (normalizedRole === "guru") {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        audioCtx = new AudioCtx();
+        if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
+        audioDest = audioCtx.createMediaStreamDestination();
+        micSource = audioCtx.createMediaStreamSource(micStream);
+        micSource.connect(audioDest);
+        recordStream = audioDest.stream;
+      }
+    } catch (err) {
+      console.warn("AudioContext mixer tidak tersedia, menggunakan stream mikrofon langsung:", err?.message || err);
     }
-  } catch (err) {
-    console.warn("AudioContext mixer tidak tersedia, menggunakan stream mikrofon langsung:", err?.message || err);
   }
 
+  const now = Date.now();
+  const parsedSessionStart = sessionStartedAt ? new Date(sessionStartedAt).getTime() : 0;
+  const syncedOffset = parsedSessionStart > 0 && now >= parsedSessionStart
+    ? Math.min(4 * 3600 * 1000, now - parsedSessionStart)
+    : existingDuration;
+
   recState.recording = true;
+  recState.role = normalizedRole;
   recState.sessionId = sessionId;
   recState.studentId = studentId || null;
-  recState.startedAt = Date.now();
-  recState.baseOffsetMs = existingDuration;
+  recState.startedAt = now;
+  recState.baseOffsetMs = normalizedRole === "siswa" ? syncedOffset : existingDuration;
   recState.segmentIndex = existing.length;
   recState.micStream = micStream;
   recState.systemStream = null;
@@ -530,66 +555,87 @@ export async function stopSessionRecording() {
   return getRecordingStatus();
 }
 
-// Loads session audio segments from IndexedDB, or fetches them from Google Drive on another device!
+function parseDriveAudioMeta(file, fallbackIndex = 0) {
+  const name = String(file?.name || "");
+  const isStudent = /_student_seg\d+/i.test(name);
+  const idxMatch = /_seg(\d+)/i.exec(name);
+  const offMatch = /_off(\d+)/i.exec(name);
+  const idx = idxMatch ? Number(idxMatch[1]) : fallbackIndex;
+  const startOffsetMs = offMatch ? Number(offMatch[1]) : idx * SEGMENT_DURATION_MS;
+  return {
+    track: isStudent ? "siswa" : "guru",
+    index: idx,
+    fileId: file.fileId,
+    startOffsetMs,
+    durationMs: 0,
+    mimeType: file.mimeType || "audio/webm",
+    ext: name.endsWith(".m4a") ? "m4a" : "webm",
+    sizeKb: Math.max(1, Math.round((file.size || 0) / 1024)),
+  };
+}
+
+// Loads BOTH guru and siswa session audio segments from IndexedDB + Google Drive!
 export async function ensureSessionAudioSegments(sessionId, studentId = null, sessionObj = null) {
   if (!sessionId) return [];
-  const local = await getSessionAudioSegments(sessionId);
-  if (local.length) return local;
+  const local = (await getSessionAudioSegments(sessionId)).map((s) => ({
+    ...s,
+    track: s.track || (String(s.id || "").includes("_student_") ? "siswa" : "guru"),
+  }));
 
   const sid = studentId || sessionObj?.studentId || "";
-  if (!sid) return [];
+  if (!sid) return local;
 
+  const haveLocalIds = new Set(local.map((s) => s.id));
+  const haveLocalFileIds = new Set(local.map((s) => s.driveFileId).filter(Boolean));
+  const hasGuruLocal = local.some((s) => s.track === "guru");
+  const hasSiswaLocal = local.some((s) => s.track === "siswa");
+
+  // Always check Drive if either track is missing locally (e.g. teacher has guru locally, needs siswa from Drive!)
   let entries = [];
-  if (Array.isArray(sessionObj?.audioSegments) && sessionObj.audioSegments.length) {
-    entries = [...sessionObj.audioSegments].sort((a, b) => (a.index || 0) - (b.index || 0));
-  } else if (sessionObj?.fullAudioFileId && sessionObj.fullAudioFileId !== "saved") {
-    entries = [{
-      index: 0,
-      fileId: sessionObj.fullAudioFileId,
-      startOffsetMs: 0,
-      durationMs: Math.max(0, Number(sessionObj.durationSec || 0) * 1000),
-      mimeType: "audio/webm",
-      ext: "webm",
-    }];
-  } else {
+  if (!hasGuruLocal || !hasSiswaLocal) {
     try {
       const listed = await listSessionAudioFromDrive(sid, sessionId);
       if (listed?.ok && Array.isArray(listed.files) && listed.files.length) {
         entries = listed.files
           .filter((f) => !/_note\b|_proof\b/i.test(f.name || ""))
-          .map((f, i) => {
-            const m = /_seg(\d+)\./i.exec(f.name || "");
-            const idx = m ? Number(m[1]) : i;
-            return {
-              index: idx,
-              fileId: f.fileId,
-              startOffsetMs: idx * SEGMENT_DURATION_MS,
-              durationMs: 0,
-              mimeType: f.mimeType || "audio/webm",
-              ext: (f.name || "").endsWith(".m4a") ? "m4a" : "webm",
-              sizeKb: Math.max(1, Math.round((f.size || 0) / 1024)),
-            };
-          })
-          .sort((a, b) => a.index - b.index);
+          .map((f, i) => parseDriveAudioMeta(f, i));
       }
     } catch (err) {
       console.warn("Gagal memeriksa daftar audio sesi di Drive:", err?.message || err);
     }
-  }
 
-  if (!entries.length) return [];
+    if (!entries.length && !hasGuruLocal) {
+      if (Array.isArray(sessionObj?.audioSegments) && sessionObj.audioSegments.length) {
+        entries = sessionObj.audioSegments.map((s) => ({ ...s, track: s.track || "guru" }));
+      } else if (sessionObj?.fullAudioFileId && sessionObj.fullAudioFileId !== "saved") {
+        entries = [{
+          track: "guru",
+          index: 0,
+          fileId: sessionObj.fullAudioFileId,
+          startOffsetMs: 0,
+          durationMs: Math.max(0, Number(sessionObj.durationSec || 0) * 1000),
+          mimeType: "audio/webm",
+          ext: "webm",
+        }];
+      }
+    }
+  }
 
   const fetched = [];
   for (const entry of entries) {
     if (!entry.fileId) continue;
+    const track = entry.track === "siswa" ? "siswa" : "guru";
+    const segId = track === "siswa" ? `${sessionId}_student_seg_${entry.index}` : `${sessionId}_seg_${entry.index}`;
+    if (haveLocalIds.has(segId) || haveLocalFileIds.has(entry.fileId)) continue;
     try {
       const media = await fetchMediaFromDrive(sid, entry.fileId);
       if (media?.ok && media.dataUrl) {
         const blob = dataUrlToBlob(media.dataUrl, entry.mimeType || "audio/webm");
         const record = {
-          id: `${sessionId}_seg_${entry.index}`,
+          id: segId,
           sessionId,
           studentId: sid,
+          track,
           index: entry.index,
           startOffsetMs: entry.startOffsetMs || 0,
           durationMs: entry.durationMs || 0,
@@ -608,27 +654,53 @@ export async function ensureSessionAudioSegments(sessionId, studentId = null, se
     }
   }
 
-  return fetched.sort((a, b) => a.index - b.index);
+  return [...local, ...fetched].sort((a, b) => {
+    if ((a.track || "guru") !== (b.track || "guru")) return (a.track || "guru") === "guru" ? -1 : 1;
+    return (a.index || 0) - (b.index || 0);
+  });
 }
 
-// Mounts a synchronized multi-segment audio player with clickable pin markers (loads locally OR from Drive)
+function findSegmentForTimeline(list, targetMs) {
+  if (!list.length) return null;
+  for (let i = 0; i < list.length; i++) {
+    const seg = list[i];
+    const start = seg.startOffsetMs || 0;
+    const dur = seg.durationMs || SEGMENT_DURATION_MS;
+    if (targetMs >= start && targetMs < start + dur) {
+      return { idx: i, seg, localSec: Math.max(0, (targetMs - start) / 1000) };
+    }
+  }
+  const first = list[0];
+  if (targetMs < (first.startOffsetMs || 0)) return null;
+  const last = list[list.length - 1];
+  return { idx: list.length - 1, seg: last, localSec: Math.max(0, (targetMs - (last.startOffsetMs || 0)) / 1000) };
+}
+
+// Mounts a synchronized dual-track (Guru + Siswa merged) multi-segment audio player with clickable pin markers
 export async function mountSessionAudioPlayer(
   container,
   { sessionId, studentId = null, sessionObj = null, pins = [], fallbackUrl = null } = {}
 ) {
   if (!container) return null;
-  container.innerHTML = `<div class="muted" style="font-size:12.5px; padding:8px 0;">⏳ Memuat rekaman sesi...</div>`;
+  container.innerHTML = `<div class="muted" style="font-size:12.5px; padding:8px 0;">⏳ Memuat rekaman sesi (Guru &amp; Siswa)...</div>`;
 
-  const segments = await ensureSessionAudioSegments(sessionId, studentId, sessionObj);
+  const allSegments = await ensureSessionAudioSegments(sessionId, studentId, sessionObj);
   if (!container.isConnected) return null;
 
-  if (!segments.length && !fallbackUrl) {
+  const guruSegs = allSegments.filter((s) => (s.track || "guru") === "guru").sort((a, b) => a.index - b.index);
+  const siswaSegs = allSegments.filter((s) => s.track === "siswa").sort((a, b) => a.index - b.index);
+
+  if (!guruSegs.length && !siswaSegs.length && !fallbackUrl) {
     container.innerHTML = `<div class="muted" style="font-size:12.5px; padding:8px 0;">Belum ada rekaman sesi utuh untuk sesi ini.</div>`;
     return null;
   }
 
-  const urls = segments.length
-    ? segments.map((s) => ({
+  const primaryRaw = guruSegs.length ? guruSegs : siswaSegs;
+  const secondaryRaw = guruSegs.length && siswaSegs.length ? siswaSegs : [];
+  const hasDualTrack = Boolean(guruSegs.length && siswaSegs.length);
+
+  const primaryUrls = primaryRaw.length
+    ? primaryRaw.map((s) => ({
         url: URL.createObjectURL(s.blob),
         startOffsetMs: s.startOffsetMs || 0,
         durationMs: s.durationMs || 0,
@@ -637,17 +709,38 @@ export async function mountSessionAudioPlayer(
       }))
     : [{ url: fallbackUrl, startOffsetMs: 0, durationMs: 0, index: 0, sizeKb: 0 }];
 
-  const totalDurationMs = urls.reduce((sum, u) => sum + (u.durationMs || 0), 0);
+  const secondaryUrls = secondaryRaw.map((s) => ({
+    url: URL.createObjectURL(s.blob),
+    startOffsetMs: s.startOffsetMs || 0,
+    durationMs: s.durationMs || 0,
+    index: s.index,
+    sizeKb: s.sizeKb || 0,
+  }));
+
+  const totalDurationMs = primaryUrls.reduce((sum, u) => sum + (u.durationMs || 0), 0);
   const syncedPins = pins.filter((p) => typeof p.audioOffsetMs === "number" && p.audioOffsetMs >= 0);
 
   let activeIdx = 0;
+  let activeSecIdx = -1;
+  let mixMode = "both"; // "both" | "guru" | "siswa"
+
   container.innerHTML = `
     <div class="session-audio-player" style="background:var(--surface-subtle,#f8fafc); border:1px solid var(--border,#e2e8f0); border-radius:12px; padding:12px;">
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-        <strong style="font-size:13px;">🎙️ Rekaman Sesi Utuh ${segments.length ? `(${segments.length} segmen${totalDurationMs ? ` • ${formatAudioTime(totalDurationMs)}` : ""})` : ""}</strong>
-        <span class="badge badge-neutral" data-sap-seg-label>Segmen 1 / ${urls.length}</span>
+        <strong style="font-size:13px;">🎙️ Rekaman Sesi Utuh ${hasDualTrack ? "(Gabungan Guru + Siswa)" : guruSegs.length ? "(Guru)" : "(Siswa)"} ${primaryRaw.length ? `• ${primaryRaw.length} segmen${totalDurationMs ? ` (${formatAudioTime(totalDurationMs)})` : ""}` : ""}</strong>
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          ${hasDualTrack ? `
+            <select class="form-select" data-sap-mix-mode style="padding:2px 8px; font-size:11.5px; height:26px; width:auto;">
+              <option value="both">🔊 Gabungan (Guru + Siswa)</option>
+              <option value="guru">🎙️ Suara Guru Saja</option>
+              <option value="siswa">🧑‍🎓 Suara Siswa Saja</option>
+            </select>
+          ` : ""}
+          <span class="badge badge-neutral" data-sap-seg-label>Segmen 1 / ${primaryUrls.length}</span>
+        </div>
       </div>
       <audio controls style="width:100%; height:36px;" data-sap-audio></audio>
+      ${hasDualTrack ? `<audio style="display:none;" data-sap-audio-secondary></audio>` : ""}
       ${syncedPins.length ? `
         <div style="margin-top:8px;">
           <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:4px;">Lompat langsung ke momen pin (${syncedPins.length} pin tersinkron):</div>
@@ -664,15 +757,84 @@ export async function mountSessionAudioPlayer(
   `;
 
   const audioEl = container.querySelector("[data-sap-audio]");
+  const secAudioEl = container.querySelector("[data-sap-audio-secondary]");
   const segLabel = container.querySelector("[data-sap-seg-label]");
+  const mixSelect = container.querySelector("[data-sap-mix-mode]");
+
+  function applyMixMute() {
+    if (!hasDualTrack || !secAudioEl) return;
+    audioEl.muted = mixMode === "siswa";
+    secAudioEl.muted = mixMode === "guru";
+  }
+
+  function syncSecondaryToPrimary(forcePlay = false) {
+    if (!hasDualTrack || !secAudioEl || !secondaryUrls.length) return;
+    const primarySeg = primaryUrls[activeIdx];
+    const timelineMs = (primarySeg?.startOffsetMs || 0) + (audioEl.currentTime || 0) * 1000;
+    const match = findSegmentForTimeline(secondaryUrls, timelineMs);
+    if (!match) {
+      if (!secAudioEl.paused) secAudioEl.pause();
+      return;
+    }
+    if (activeSecIdx !== match.idx || secAudioEl.src !== match.seg.url) {
+      activeSecIdx = match.idx;
+      secAudioEl.src = match.seg.url;
+      secAudioEl.addEventListener("loadedmetadata", () => {
+        try {
+          const clamped = Number.isFinite(secAudioEl.duration) && secAudioEl.duration > 0
+            ? Math.min(secAudioEl.duration, Math.max(0, match.localSec))
+            : Math.max(0, match.localSec);
+          secAudioEl.currentTime = clamped;
+        } catch { /* ignore */ }
+        if (!audioEl.paused || forcePlay) secAudioEl.play().catch(() => {});
+      }, { once: true });
+      secAudioEl.load();
+      return;
+    }
+    const drift = Math.abs((secAudioEl.currentTime || 0) - match.localSec);
+    if (drift > 0.35 && secAudioEl.readyState >= 1) {
+      try {
+        const clamped = Number.isFinite(secAudioEl.duration) && secAudioEl.duration > 0
+          ? Math.min(secAudioEl.duration, Math.max(0, match.localSec))
+          : Math.max(0, match.localSec);
+        secAudioEl.currentTime = clamped;
+      } catch { /* ignore */ }
+    }
+    if (secAudioEl.playbackRate !== audioEl.playbackRate) {
+      secAudioEl.playbackRate = audioEl.playbackRate;
+    }
+    if ((!audioEl.paused || forcePlay) && secAudioEl.paused) {
+      secAudioEl.play().catch(() => {});
+    } else if (audioEl.paused && !forcePlay && !secAudioEl.paused) {
+      secAudioEl.pause();
+    }
+  }
+
+  if (mixSelect) {
+    mixSelect.addEventListener("change", () => {
+      mixMode = mixSelect.value;
+      applyMixMute();
+    });
+  }
+
+  if (hasDualTrack && secAudioEl) {
+    audioEl.addEventListener("play", () => { applyMixMute(); syncSecondaryToPrimary(true); });
+    audioEl.addEventListener("pause", () => { if (!secAudioEl.paused) secAudioEl.pause(); });
+    audioEl.addEventListener("seeking", () => syncSecondaryToPrimary(false));
+    audioEl.addEventListener("seeked", () => syncSecondaryToPrimary(!audioEl.paused));
+    audioEl.addEventListener("ratechange", () => { secAudioEl.playbackRate = audioEl.playbackRate; });
+    audioEl.addEventListener("timeupdate", () => {
+      if (!audioEl.paused) syncSecondaryToPrimary(false);
+    });
+  }
 
   function loadSegment(idx, seekSec = 0, autoplay = false) {
-    activeIdx = Math.max(0, Math.min(urls.length - 1, idx));
-    const seg = urls[activeIdx];
+    activeIdx = Math.max(0, Math.min(primaryUrls.length - 1, idx));
+    const seg = primaryUrls[activeIdx];
     if (audioEl.src !== seg.url) {
       audioEl.src = seg.url;
     }
-    if (segLabel) segLabel.textContent = `Segmen ${activeIdx + 1} / ${urls.length}`;
+    if (segLabel) segLabel.textContent = `Segmen ${activeIdx + 1} / ${primaryUrls.length}`;
     const applySeek = () => {
       try {
         const clamped = Number.isFinite(audioEl.duration) && audioEl.duration > 0
@@ -680,24 +842,31 @@ export async function mountSessionAudioPlayer(
           : Math.max(0, seekSec);
         audioEl.currentTime = clamped;
       } catch { /* ignore */ }
-      if (autoplay) audioEl.play().catch(() => {});
+      if (autoplay) {
+        audioEl.play().catch(() => {});
+        syncSecondaryToPrimary(true);
+      } else {
+        syncSecondaryToPrimary(false);
+      }
     };
     if (audioEl.readyState >= 1) applySeek();
     else audioEl.addEventListener("loadedmetadata", applySeek, { once: true });
   }
 
   audioEl.addEventListener("ended", () => {
-    if (activeIdx + 1 < urls.length) {
+    if (activeIdx + 1 < primaryUrls.length) {
       loadSegment(activeIdx + 1, 0, true);
+    } else if (secAudioEl && !secAudioEl.paused) {
+      secAudioEl.pause();
     }
   });
 
   function seekToMs(offsetMs, preRollMs = 3000) {
     const targetMs = Math.max(0, (Number(offsetMs) || 0) - preRollMs);
     let acc = 0;
-    for (let i = 0; i < urls.length; i++) {
-      const dur = urls[i].durationMs || Infinity;
-      if (targetMs <= acc + dur || i === urls.length - 1) {
+    for (let i = 0; i < primaryUrls.length; i++) {
+      const dur = primaryUrls[i].durationMs || Infinity;
+      if (targetMs <= acc + dur || i === primaryUrls.length - 1) {
         loadSegment(i, (targetMs - acc) / 1000, true);
         return;
       }
@@ -711,12 +880,15 @@ export async function mountSessionAudioPlayer(
     });
   });
 
+  applyMixMute();
   loadSegment(0, 0, false);
 
   return {
     seekToMs,
     destroy() {
-      if (segments.length) urls.forEach((u) => URL.revokeObjectURL(u.url));
+      if (secAudioEl) { try { secAudioEl.pause(); } catch { /* ignore */ } }
+      if (primaryRaw.length) primaryUrls.forEach((u) => URL.revokeObjectURL(u.url));
+      if (secondaryUrls.length) secondaryUrls.forEach((u) => URL.revokeObjectURL(u.url));
     },
   };
 }
@@ -724,62 +896,60 @@ export async function mountSessionAudioPlayer(
 // Returns a compact Data URL ONLY when there is a single segment <= 2.5 MB.
 // Never concatenate separate WebM containers into one Blob (breaks seeking & playback).
 export async function getSessionPlayableDataUrl(sessionId, maxBytes = 2500000) {
-  const segments = await getSessionAudioSegments(sessionId);
+  const segments = (await getSessionAudioSegments(sessionId)).filter((s) => (s.track || "guru") === "guru");
   if (segments.length !== 1) return null;
   const blob = segments[0].blob;
   if (!blob || blob.size <= 0 || blob.size > maxBytes) return null;
   return blobToDataUrl(blob);
 }
 
-let activePinAudio = null;
+let activePinAudios = [];
 export async function playSessionAudioAt(sessionId, offsetMs, optionsOrFallback = null, preRollMs = 3000) {
-  if (activePinAudio) {
-    try { activePinAudio.pause(); } catch { /* ignore */ }
-    activePinAudio = null;
-  }
+  activePinAudios.forEach((a) => {
+    try { a.pause(); } catch { /* ignore */ }
+  });
+  activePinAudios = [];
+
   const opts = typeof optionsOrFallback === "string" || optionsOrFallback == null
     ? { fallbackUrl: optionsOrFallback || null, studentId: null, sessionObj: null }
     : optionsOrFallback;
 
-  const segments = await ensureSessionAudioSegments(sessionId, opts.studentId, opts.sessionObj);
+  const allSegments = await ensureSessionAudioSegments(sessionId, opts.studentId, opts.sessionObj);
+  const guruSegs = allSegments.filter((s) => (s.track || "guru") === "guru").sort((a, b) => a.index - b.index);
+  const siswaSegs = allSegments.filter((s) => s.track === "siswa").sort((a, b) => a.index - b.index);
   const targetMs = Math.max(0, (Number(offsetMs) || 0) - preRollMs);
-  let src = opts.fallbackUrl || null;
-  let seekSec = targetMs / 1000;
-  let revokeUrl = null;
 
-  if (segments.length) {
-    let acc = 0;
-    let chosen = segments[segments.length - 1];
-    let localMs = 0;
-    for (const seg of segments) {
-      const dur = seg.durationMs || SEGMENT_DURATION_MS;
-      if (targetMs <= acc + dur) {
-        chosen = seg;
-        localMs = Math.max(0, targetMs - acc);
-        break;
-      }
-      acc += dur;
+  const playTrack = (segs, fallback = null) => {
+    let src = fallback;
+    let seekSec = targetMs / 1000;
+    let revokeUrl = null;
+    if (segs.length) {
+      const match = findSegmentForTimeline(segs, targetMs);
+      if (!match) return false;
+      revokeUrl = URL.createObjectURL(match.seg.blob);
+      src = revokeUrl;
+      seekSec = match.localSec;
     }
-    revokeUrl = URL.createObjectURL(chosen.blob);
-    src = revokeUrl;
-    seekSec = localMs / 1000;
-  }
-  if (!src) return false;
+    if (!src) return false;
+    const audio = new Audio(src);
+    activePinAudios.push(audio);
+    audio.addEventListener("loadedmetadata", () => {
+      try {
+        const clamped = Number.isFinite(audio.duration) && audio.duration > 0
+          ? Math.min(audio.duration, Math.max(0, seekSec))
+          : Math.max(0, seekSec);
+        audio.currentTime = clamped;
+      } catch { /* ignore */ }
+      audio.play().catch(() => {});
+    }, { once: true });
+    audio.addEventListener("ended", () => {
+      if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+    }, { once: true });
+    audio.load();
+    return true;
+  };
 
-  const audio = new Audio(src);
-  activePinAudio = audio;
-  audio.addEventListener("loadedmetadata", () => {
-    try {
-      const clamped = Number.isFinite(audio.duration) && audio.duration > 0
-        ? Math.min(audio.duration, Math.max(0, seekSec))
-        : Math.max(0, seekSec);
-      audio.currentTime = clamped;
-    } catch { /* ignore */ }
-    audio.play().catch(() => {});
-  }, { once: true });
-  audio.addEventListener("ended", () => {
-    if (revokeUrl) URL.revokeObjectURL(revokeUrl);
-  }, { once: true });
-  audio.load();
-  return true;
+  const playedGuru = playTrack(guruSegs, !guruSegs.length && !siswaSegs.length ? opts.fallbackUrl || null : null);
+  const playedSiswa = playTrack(siswaSegs, null);
+  return playedGuru || playedSiswa;
 }

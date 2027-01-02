@@ -22,9 +22,17 @@ import {
   updateState,
 } from "../store.js";
 import { ensureAllStudentAnnotationsLoaded } from "../api.js";
-import { mountSessionAudioPlayer, playSessionAudioAt, resolveMediaDataUrl } from "../sessionAudio.js";
+import {
+  flushPendingAudioUploads,
+  getRecordingStatus,
+  mountSessionAudioPlayer,
+  playSessionAudioAt,
+  resolveMediaDataUrl,
+  startSessionRecording,
+  stopSessionRecording,
+} from "../sessionAudio.js";
 import { mountPinDirectory } from "../pinDirectory.js";
-import { mountInteractiveReader } from "../reader.js?v=20270102e";
+import { mountInteractiveReader } from "../reader.js?v=20270102f";
 import { categoryMeta, esc, gradeBadge, modeBadge, showToast } from "../ui.js";
 
 let reviewContext = {
@@ -37,6 +45,43 @@ let reviewContext = {
 
 let activeDashboardPlayer = null;
 let activeDirHandle = null;
+let studentMicBlockedSessionId = null;
+let studentMicStartingSessionId = null;
+
+function syncStudentAutoRecording(student) {
+  if (!student?.id) return;
+  const s = getState();
+  const active = s.activeSession && s.activeSession.studentId === student.id ? s.activeSession : null;
+  const rec = getRecordingStatus();
+
+  if (active) {
+    if (rec.recording && rec.sessionId === active.id && rec.role === "siswa") return;
+    if (studentMicBlockedSessionId === active.id || studentMicStartingSessionId === active.id) return;
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    studentMicStartingSessionId = active.id;
+    startSessionRecording({
+      sessionId: active.id,
+      studentId: student.id,
+      role: "siswa",
+      sessionStartedAt: active.startedAt || null,
+    })
+      .then(() => {
+        studentMicBlockedSessionId = null;
+      })
+      .catch(() => {
+        studentMicBlockedSessionId = active.id;
+      })
+      .finally(() => {
+        if (studentMicStartingSessionId === active.id) studentMicStartingSessionId = null;
+      });
+  } else if (rec.recording && rec.role === "siswa") {
+    const finishedSessionId = rec.sessionId;
+    studentMicBlockedSessionId = null;
+    stopSessionRecording()
+      .then(() => flushPendingAudioUploads(finishedSessionId, 4000))
+      .catch(() => {});
+  }
+}
 
 import { renderModule, renderPerformance, renderOral } from "./tajwid.js";
 
@@ -71,6 +116,7 @@ export function renderStudentView(container, route) {
   const me = getCurrentUser();
   if (!me) return;
   if (reviewContext.studentId !== me.id) reviewContext = { studentId: me.id };
+  syncStudentAutoRecording(me);
 
   if (route === "tajwid") return renderModule(container, me);
   if (route === "performance") return renderPerformance(container, [me]);

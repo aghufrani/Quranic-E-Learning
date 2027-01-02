@@ -31,7 +31,7 @@ import {
 } from "../api.js";
 import { mountSessionAudioPlayer, resolveMediaDataUrl } from "../sessionAudio.js";
 import { mountPinDirectory } from "../pinDirectory.js";
-import { mountInteractiveReader } from "../reader.js?v=20270102e";
+import { mountInteractiveReader } from "../reader.js?v=20270102f";
 import { renderPerformance } from "./tajwid.js";
 import { categoryMeta, esc, gradeBadge, modeBadge, openImageLightbox, openModal, showToast } from "../ui.js";
 

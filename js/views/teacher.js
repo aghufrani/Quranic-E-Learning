@@ -80,7 +80,7 @@ import {
   isIqroBook,
   isUmmiBook,
 } from "../bookCalibration.js";
-import { mountInteractiveReader } from "../reader.js?v=20270102e";
+import { mountInteractiveReader } from "../reader.js?v=20270102f";
 import {
   categoryMeta,
   esc,
