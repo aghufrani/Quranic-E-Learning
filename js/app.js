@@ -1,7 +1,7 @@
 import { syncFastPage, preserveFastPage } from "./firebaseLive.js";
 import { flushArchives } from "./archives.js";
 // Main Application Shell, Router, Sidebar Navigation & Quick Role Switcher
-import { leaveReader } from "./reader.js?v=20270102a";
+import { leaveReader } from "./reader.js?v=20270102b";
 import { icon } from "./icons.js";
 import { getCurrentUser, getState, subscribe, updateState, updateStateRemote } from "./store.js";
 import { clearActiveSession, fetchActiveSession, fetchActiveSessionRecord, logoutFromGas, publishActiveSession, reportStudentFullscreenExit, restoreGasSession } from "./api.js";
@@ -164,7 +164,32 @@ function showLiveSyncStatus(message, error = false) {
   badge.classList.toggle("badge-success", !error);
 }
 
+const endedSessionIds = new Set();
+
+export function endLiveSessionSync(studentId, sessionId) {
+  if (sessionId) endedSessionIds.add(sessionId);
+  clearTimeout(livePublishTimer); livePublishTimer = null;
+  clearInterval(liveHeartbeatTimer); liveHeartbeatTimer = null;
+  clearInterval(teacherFocusPollTimer); teacherFocusPollTimer = null;
+  seenFocusSessionId = null; seenFocusEventIds.clear();
+  pendingLiveSession = null;
+  pendingLiveHeartbeat = false;
+  teacherSessionId = null;
+  teacherStudentId = null;
+  lastPublishedSession = "";
+  liveSyncError = "";
+  syncFastPage({ ...getState(), activeSession: null }, getCurrentUser());
+  if (studentId && getState().authToken) {
+    clearActiveSession(studentId, sessionId || "").catch(() => {
+      setTimeout(() => {
+        if (getState().authToken) clearActiveSession(studentId, sessionId || "").catch(() => {});
+      }, 800);
+    });
+  }
+}
+
 function queueLivePublish(session, force = false) {
+  if (session?.operation !== "clear" && session?.id && endedSessionIds.has(session.id)) return;
   const { proofImageUrl, fullRecitationAudioUrl, summaryAudioUrl, ...live } = session;
   pendingLiveSession = structuredClone(live);
   pendingLiveHeartbeat ||= force;
@@ -184,6 +209,7 @@ function queueLivePublish(session, force = false) {
           lastPublishedSession = "";
           continue;
         }
+        if (next.id && endedSessionIds.has(next.id)) continue;
         const serialized = JSON.stringify(next);
         if (serialized === lastPublishedSession && !forceHeartbeat) continue;
         await publishActiveSession(next);
@@ -192,7 +218,12 @@ function queueLivePublish(session, force = false) {
         showLiveSyncStatus("Perubahan diterima server");
       }
     } catch (error) {
-      showLiveSyncStatus(`Sinkronisasi gagal: ${error.message}`, true);
+      const msg = String(error?.message || error);
+      if (/SESSION_ENDED|SESSION_ALREADY_ACTIVE|TEACHER_SESSION_ACTIVE|STUDENT_SESSION_ACTIVE/.test(msg)) {
+        clearInterval(liveHeartbeatTimer); liveHeartbeatTimer = null;
+        pendingLiveSession = null;
+      }
+      showLiveSyncStatus(`Sinkronisasi gagal: ${msg}`, true);
       console.error("Sinkronisasi sesi guru gagal:", error);
     } finally {
       publishingLiveSession = false;
@@ -202,6 +233,7 @@ function queueLivePublish(session, force = false) {
 }
 
 function queueLiveClear(studentId, sessionId) {
+  if (sessionId) endedSessionIds.add(sessionId);
   queueLivePublish({ operation:"clear", studentId, sessionId });
 }
 
@@ -210,9 +242,15 @@ function pollStudentLiveSession() {
   livePollInFlight = true;
   const token = getState().authToken;
   return fetchActiveSession(token)
-    .then((remote) => {
+    .then((rawRemote) => {
       if (token !== getState().authToken) return;
-      const current = getState().activeSession;
+      const st = getState();
+      const remote = rawRemote
+        && String(rawRemote.studentId) === String(st.currentUserId)
+        && !st.sessions.some((s) => s && s.id === rawRemote.id)
+        ? rawRemote
+        : null;
+      const current = st.activeSession;
       showLiveSyncStatus(remote ? "Mengikuti sesi guru" : "Menunggu sesi guru");
       if ((remote?.id || null) === (current?.id || null) && (remote?.remoteUpdatedAt || "") === (current?.remoteUpdatedAt || "")) return;
       updateStateRemote((state) => {
@@ -228,7 +266,9 @@ function pollStudentLiveSession() {
 
 function syncSessionAcrossDevices(state) {
   const user = state.users.find((entry) => entry.id === state.currentUserId);
-  syncFastPage(state, user);
+  const rawActive = state.activeSession;
+  const activeSafe = rawActive && !endedSessionIds.has(rawActive.id) ? rawActive : null;
+  syncFastPage(activeSafe === rawActive ? state : { ...state, activeSession: null }, user);
   if (!user || !state.authToken) {
     clearTimeout(livePollTimer); livePollTimer = null;
     clearInterval(teacherFocusPollTimer); teacherFocusPollTimer = null;
@@ -239,7 +279,7 @@ function syncSessionAcrossDevices(state) {
   }
   if (user.role === "guru") {
     clearTimeout(livePollTimer); livePollTimer = null;
-    const active = state.activeSession?.teacherId === user.id ? state.activeSession : null;
+    const active = activeSafe?.teacherId === user.id ? activeSafe : null;
     if (active) {
       if (teacherSessionId !== active.id) {
         teacherSessionId = active.id; teacherStudentId = active.studentId; lastPublishedSession = ""; liveSyncError = "";
@@ -250,19 +290,21 @@ function syncSessionAcrossDevices(state) {
         pollTeacherFullscreenEvents(active);
         teacherFocusPollTimer = setInterval(() => {
           const latest = getState();
-          if (latest.currentUserId === user.id && latest.activeSession?.teacherId === user.id) {
+          if (latest.currentUserId === user.id && latest.activeSession?.teacherId === user.id && !endedSessionIds.has(latest.activeSession.id)) {
             pollTeacherFullscreenEvents(latest.activeSession);
           }
         }, 2500);
       }
       if (!liveHeartbeatTimer) liveHeartbeatTimer = setInterval(() => {
         const latest = getState();
-        if (latest.currentUserId === user.id && latest.activeSession?.teacherId === user.id) queueLivePublish(latest.activeSession, true);
+        if (latest.currentUserId === user.id && latest.activeSession?.teacherId === user.id && !endedSessionIds.has(latest.activeSession.id)) {
+          queueLivePublish(latest.activeSession, true);
+        }
       }, 20000);
     } else if (teacherSessionId) {
       const previousId = teacherSessionId;
       const previousStudentId = teacherStudentId;
-    teacherSessionId = null; lastPublishedSession = ""; pendingLiveSession = null; pendingLiveHeartbeat = false;
+      teacherSessionId = null; lastPublishedSession = ""; pendingLiveSession = null; pendingLiveHeartbeat = false;
       clearInterval(teacherFocusPollTimer); teacherFocusPollTimer = null;
       seenFocusSessionId = null; seenFocusEventIds.clear();
       clearTimeout(livePublishTimer); livePublishTimer = null;

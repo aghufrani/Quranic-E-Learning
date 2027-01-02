@@ -252,9 +252,30 @@ async function flushCurrentSegment(mimeType, sessionId, studentId, startOffsetMs
   return record;
 }
 
-export async function flushPendingAudioUploads(sessionId, timeoutMs = 20000) {
+export function hasPendingAudioUploads(sessionId) {
+  return recState.pendingUploads.some((u) => !sessionId || u.sessionId === sessionId);
+}
+
+export function onPendingAudioUploadsSettled(sessionId, callback) {
+  if (typeof callback !== "function") return;
+  const tasks = recState.pendingUploads
+    .filter((u) => !sessionId || u.sessionId === sessionId)
+    .map((u) => u.promise);
+  if (!tasks.length) return;
+  Promise.allSettled(tasks).then(async () => {
+    try {
+      const manifest = await getSessionAudioManifest(sessionId);
+      if (manifest.length) await callback(manifest);
+    } catch { /* ignore */ }
+  });
+}
+
+export async function flushPendingAudioUploads(sessionId, timeoutMs = 2500) {
   if (recState.pendingFlush) {
-    try { await recState.pendingFlush; } catch { /* ignore */ }
+    await Promise.race([
+      recState.pendingFlush.catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 2000))),
+    ]);
   }
   const tasks = recState.pendingUploads
     .filter((u) => !sessionId || u.sessionId === sessionId)
@@ -337,7 +358,10 @@ export async function startSessionRecording({ sessionId, studentId, onSegmentSav
 export async function stopSessionRecording() {
   if (!recState.recording) {
     if (recState.pendingFlush) {
-      try { await recState.pendingFlush; } catch { /* ignore */ }
+      await Promise.race([
+        recState.pendingFlush.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
     }
     return getRecordingStatus();
   }
@@ -346,30 +370,49 @@ export async function stopSessionRecording() {
   const elapsed = recState.baseOffsetMs + Math.max(0, Date.now() - recState.startedAt);
   recState.baseOffsetMs = elapsed;
 
-  const mr = recState.recorder;
-  if (mr && mr.state !== "inactive") {
-    await new Promise((resolve) => {
-      const prevStop = mr.onstop;
-      mr.onstop = async (ev) => {
-        try {
-          if (prevStop) await prevStop(ev);
-        } finally {
+  try {
+    const mr = recState.recorder;
+    if (mr && mr.state !== "inactive") {
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           resolve();
-        }
-      };
-      try { mr.stop(); } catch { resolve(); }
-    });
+        };
+        const timer = setTimeout(done, 2500);
+        const prevStop = mr.onstop;
+        mr.onstop = async (ev) => {
+          try {
+            if (prevStop) {
+              await Promise.race([
+                Promise.resolve(prevStop(ev)).catch(() => {}),
+                new Promise((r) => setTimeout(r, 2000)),
+              ]);
+            }
+          } finally {
+            done();
+          }
+        };
+        try { mr.stop(); } catch { done(); }
+      });
+    }
+    if (recState.pendingFlush) {
+      await Promise.race([
+        recState.pendingFlush.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
+      recState.pendingFlush = null;
+    }
+  } finally {
+    if (recState.stream) {
+      try { recState.stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+      recState.stream = null;
+    }
+    recState.recorder = null;
+    notifyRecListeners();
   }
-  if (recState.pendingFlush) {
-    try { await recState.pendingFlush; } catch { /* ignore */ }
-    recState.pendingFlush = null;
-  }
-  if (recState.stream) {
-    recState.stream.getTracks().forEach((t) => t.stop());
-    recState.stream = null;
-  }
-  recState.recorder = null;
-  notifyRecListeners();
   return getRecordingStatus();
 }
 

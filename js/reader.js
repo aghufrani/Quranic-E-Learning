@@ -1931,7 +1931,10 @@ export function mountInteractiveReader(
           else paintMasks("Ketuk tepat di atas kata.");
         } else if (editable && local.tool === "pin") openAddPinModal(pt.x,pt.y);
         else if (editable && local.tool === "dot") {
-          persistPageData(p => p.strokes.push({id:uid("str"),tool:"dot",color:local.color,points:[pt],ratio:local.pageRatio}));
+          persistPageData(p => p.strokes.push({
+            id:uid("str"), tool:"dot", color:local.color, points:[pt], ratio:local.pageRatio,
+            sessionId: sessionId || null, createdAt: new Date().toISOString(),
+          }));
           repaintInk();
         } else if (editable && local.tool === "eraser") {
           const hit = [...data().strokes].reverse().find(st => st.points.some((p,i) => {
@@ -2113,6 +2116,8 @@ export function mountInteractiveReader(
               x: Number(p.x.toFixed(2)),
               y: Number(p.y.toFixed(2)),
             })),
+            sessionId: sessionId || null,
+            createdAt: new Date().toISOString(),
           };
           persistPageData((p) => {
             p.strokes.push(strokeObj);

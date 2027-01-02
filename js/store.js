@@ -318,7 +318,9 @@ let channel = null;
 
 // A follower may still have a previous page open when the teacher ends a lesson.
 function acceptTabState(incoming) {
-  if (state.authToken && state.authUserId !== incoming.authUserId) return false;
+  if (state.authToken || incoming?.authToken) {
+    if (!state.authToken || state.authUserId !== incoming?.authUserId) return false;
+  }
   if (state.users.some(u => u.id === state.currentUserId && u.role === "guru") &&
       incoming.currentUserId !== state.currentUserId) return false;
   return true;
@@ -507,6 +509,45 @@ export function getAnnotationKey(studentId, bookId, page) {
 export function getPageAnnotations(studentId, bookId, page) {
   const key = getAnnotationKey(studentId, bookId, page);
   return state.annotations[key] || { strokes: [], pins: [] };
+}
+
+export function mergeAnnotationsMap(localMap, remoteMap) {
+  const merged = { ...(localMap && typeof localMap === "object" ? localMap : {}) };
+  if (!remoteMap || typeof remoteMap !== "object") return merged;
+  for (const [key, remoteVal] of Object.entries(remoteMap)) {
+    if (!remoteVal || typeof remoteVal !== "object") continue;
+    const localVal = merged[key];
+    if (!localVal || typeof localVal !== "object") {
+      merged[key] = remoteVal;
+      continue;
+    }
+    const localPins = Array.isArray(localVal.pins) ? localVal.pins : [];
+    const remotePins = Array.isArray(remoteVal.pins) ? remoteVal.pins : [];
+    const remotePinById = new Map(remotePins.filter((p) => p && p.id).map((p) => [p.id, p]));
+    const seenIds = new Set();
+    const mergedPins = localPins.map((lp) => {
+      if (!lp?.id) return lp;
+      seenIds.add(lp.id);
+      const rp = remotePinById.get(lp.id);
+      if (rp && !lp.audioFileId && rp.audioFileId) {
+        return { ...lp, audioFileId: rp.audioFileId };
+      }
+      return lp;
+    });
+    for (const rp of remotePins) {
+      if (rp?.id && !seenIds.has(rp.id)) mergedPins.push(rp);
+    }
+    const pickArray = (a, b) => (Array.isArray(a) && a.length ? a : (Array.isArray(b) ? b : []));
+    merged[key] = {
+      ...remoteVal,
+      ...localVal,
+      pins: mergedPins,
+      strokes: pickArray(localVal.strokes, remoteVal.strokes),
+      wordMask: pickArray(localVal.wordMask, remoteVal.wordMask),
+      blurRegions: pickArray(localVal.blurRegions, remoteVal.blurRegions),
+    };
+  }
+  return merged;
 }
 
 export function getPinErrors(pin) {

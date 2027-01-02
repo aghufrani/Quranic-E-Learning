@@ -1,6 +1,6 @@
 // Google Apps Script connector for authenticated account and learning data.
 
-import { getState, hydrateStudentProgressFromSessions, updateState, updateStateQuiet, updateStateRemote } from "./store.js";
+import { getState, hydrateStudentProgressFromSessions, mergeAnnotationsMap, updateState, updateStateQuiet, updateStateRemote } from "./store.js";
 
 export function isGasConnected() {
   return Boolean(getState().gasUrl && getState().gasUrl.trim().startsWith("https://"));
@@ -24,7 +24,7 @@ async function gasRequest(action, payload = null) {
     : { method: "GET" };
 
   if (action === "saveActiveSession" || action === "clearActiveSession" || action === "liveToken") {
-    options.signal = AbortSignal.timeout?.(15000);
+    options.signal = AbortSignal.timeout?.(10000);
   }
   if (action === "archiveSession" || action === "uploadAudio" || action === "uploadProof") {
     options.signal = AbortSignal.timeout?.(90000);
@@ -80,12 +80,16 @@ async function loadAccountData(token) {
     optional("getTemplates"),
   ]);
   const schedules = scheduleData?.schedules || [];
-  const activeSession = liveData?.record?.session || null;
-  if (activeSession && liveData.record.updatedAt) activeSession.remoteUpdatedAt = liveData.record.updatedAt;
+  const sessions = sessionData.sessions || [];
+  let activeSession = liveData?.record?.session || null;
+  if (activeSession && sessions.some((s) => s && s.id === activeSession.id)) {
+    activeSession = null;
+  }
+  if (activeSession && liveData?.record?.updatedAt) activeSession.remoteUpdatedAt = liveData.record.updatedAt;
   const studentBookAccess = accessData ? (accessData.access && typeof accessData.access === "object" ? accessData.access : {}) : null;
   return {
     users: accountData.users || [],
-    sessions: sessionData.sessions || [],
+    sessions,
     schedules,
     activeSession,
     studentBookAccess,
@@ -114,14 +118,20 @@ function applyAccountDataToState(state, user, token, account, preserveExisting =
   }
 
   state.schedules = account.schedules;
-  state.activeSession = account.activeSession;
+  let validActive = account.activeSession || null;
+  if (validActive) {
+    if (user.role === "siswa" && String(validActive.studentId) !== String(user.id)) validActive = null;
+    else if (user.role === "guru" && String(validActive.teacherId) !== String(user.id)) validActive = null;
+    else if (state.sessions.some((s) => s && s.id === validActive.id)) validActive = null;
+  }
+  state.activeSession = validActive;
   if (account.studentBookAccess) state.studentBookAccess = account.studentBookAccess;
   if (account.sop) state.sop = account.sop;
   if (account.errorTemplates) state.errorTemplates = account.errorTemplates;
 
   if (account.annotations) {
     state.annotations = preserveExisting
-      ? { ...(state.annotations || {}), ...account.annotations }
+      ? mergeAnnotationsMap(state.annotations || {}, account.annotations)
       : account.annotations;
   } else if (!preserveExisting) {
     state.annotations = {};
@@ -233,14 +243,21 @@ export async function restoreGasSession() {
 }
 
 export async function logoutFromGas() {
+  loadedAllAnnotations.clear();
   try {
     const { stopSessionRecording } = await import("./sessionAudio.js");
-    await stopSessionRecording();
+    await Promise.race([
+      stopSessionRecording().catch(() => {}),
+      new Promise((r) => setTimeout(r, 2000)),
+    ]);
   } catch { /* ignore */ }
   const { authToken, gasUrl } = getState();
   const live = getState().activeSession;
   if (authToken && live?.teacherId === getState().currentUserId) {
-    await gasRequest("clearActiveSession", { studentId: live.studentId, sessionId: live.id }).catch(() => {});
+    await Promise.race([
+      gasRequest("clearActiveSession", { studentId: live.studentId, sessionId: live.id }).catch(() => {}),
+      new Promise((r) => setTimeout(r, 3000)),
+    ]);
   }
   if (authToken && gasUrl) {
     await fetch(gasUrl.trim(), {
@@ -387,7 +404,7 @@ export async function ensureAllStudentAnnotationsLoaded(studentId, force = false
     const res = await fetchStudentAnnotationsFromDrive(studentId);
     if (res?.ok && res.annotations && typeof res.annotations === "object") {
       updateStateQuiet((st) => {
-        st.annotations = { ...(st.annotations || {}), ...res.annotations };
+        st.annotations = mergeAnnotationsMap(st.annotations || {}, res.annotations);
       });
       return true;
     }
@@ -418,8 +435,8 @@ export async function ensureAllStudentAnnotationsLoaded(studentId, force = false
         const data = await fetchAnnotationFromDrive(studentId, bookId, page);
         if (data) {
           updateStateQuiet((st) => {
-            st.annotations = st.annotations || {};
-            st.annotations[`${studentId}::${bookId}::${page}`] = data;
+            const key = `${studentId}::${bookId}::${page}`;
+            st.annotations = mergeAnnotationsMap(st.annotations || {}, { [key]: data });
           });
         }
       })

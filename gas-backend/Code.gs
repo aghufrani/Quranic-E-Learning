@@ -216,6 +216,18 @@ function requireAuth_(token, lookup) {
   return user;
 }
 
+var LIVE_SESSION_TTL_MS = 60000;
+
+function markSessionEnded_(sessionId) {
+  if (!sessionId || typeof CacheService === "undefined") return;
+  try { CacheService.getScriptCache().put("ended-session:" + String(sessionId), "1", 900); } catch (err) {}
+}
+
+function isSessionEnded_(sessionId) {
+  if (!sessionId || typeof CacheService === "undefined") return false;
+  try { return Boolean(CacheService.getScriptCache().get("ended-session:" + String(sessionId))); } catch (err) { return false; }
+}
+
 function login_(email, password) {
   if (!email || !password || String(password).length < 12) throw new Error("Email dan kata sandi minimal 12 karakter wajib diisi.");
   var cache = CacheService.getScriptCache();
@@ -502,16 +514,26 @@ function doGet(e) {
         return actorLive.role === "admin" && u.role === "siswa";
       });
       for (var li = 0; li < liveCandidates.length; li++) {
-        var liveJson = PropertiesService.getScriptProperties().getProperty("active-session:" + liveCandidates[li].id);
+        var liveKey = "active-session:" + liveCandidates[li].id;
+        var liveJson = PropertiesService.getScriptProperties().getProperty(liveKey);
         if (liveJson) {
-          var liveRecord = JSON.parse(liveJson);
-          if (Date.now() - new Date(liveRecord.updatedAt).getTime() > 120000) {
-            PropertiesService.getScriptProperties().deleteProperty("active-session:" + liveCandidates[li].id);
+          var liveRecord = null;
+          try { liveRecord = JSON.parse(liveJson); } catch (err) { liveRecord = null; }
+          var hbMs = liveRecord ? new Date(liveRecord.teacherHeartbeatAt || liveRecord.updatedAt || 0).getTime() : 0;
+          if (!liveRecord || !liveRecord.session || !liveRecord.session.id || isNaN(hbMs) ||
+              (Date.now() - hbMs > LIVE_SESSION_TTL_MS) || isSessionEnded_(liveRecord.session.id)) {
+            PropertiesService.getScriptProperties().deleteProperty(liveKey);
             continue;
           }
-          if (actorLive.role === "siswa" || actorLive.role === "wali" || actorLive.role === "admin" || String(liveRecord.session.teacherId) === String(actorLive.id)) {
+          if (actorLive.role === "siswa") {
+            if (String(liveRecord.session.studentId) !== String(actorLive.id)) continue;
             return jsonOut_({ ok: true, record: liveRecord });
           }
+          if (actorLive.role === "guru") {
+            if (String(liveRecord.session.teacherId) !== String(actorLive.id)) continue;
+            return jsonOut_({ ok: true, record: liveRecord });
+          }
+          return jsonOut_({ ok: true, record: liveRecord });
         }
       }
       return jsonOut_({ ok: true, record: null });
@@ -999,6 +1021,20 @@ function doPost(e) {
         ].map(function (v) { return typeof v === "string" && v.charAt(0) === "=" ? "'" + v : v; });
         sheet.getRange(rowNumber, 1, 1, row.length).setValues([row]);
         SpreadsheetApp.flush();
+        markSessionEnded_(s.id);
+        if (typeof PropertiesService !== "undefined") {
+          try {
+            var liveProps = PropertiesService.getScriptProperties();
+            var activeKey = "active-session:" + String(s.studentId);
+            var activeJson = liveProps.getProperty(activeKey);
+            if (activeJson) {
+              var activeRec = JSON.parse(activeJson);
+              if (activeRec && activeRec.session && String(activeRec.session.id) === String(s.id)) {
+                liveProps.deleteProperty(activeKey);
+              }
+            }
+          } catch (cleanupErr) {}
+        }
         return jsonOut_({ ok:true, sessionId:s.id, archiveId:archiveId });
       } finally {
         archiveLock.releaseLock();
@@ -1007,17 +1043,39 @@ function doPost(e) {
 
     if (action === "saveActiveSession") {
       var liveSession = body.session;
-      if (actor.role !== "guru" || !liveSession || String(actor.id) !== String(liveSession.teacherId) || !canAccessStudent_(actor, liveSession.studentId, liveLookup.table)) throw new Error("FORBIDDEN");
+      if (actor.role !== "guru" || !liveSession || !liveSession.id || !liveSession.studentId || String(actor.id) !== String(liveSession.teacherId) || !canAccessStudent_(actor, liveSession.studentId, liveLookup.table)) throw new Error("FORBIDDEN");
+      if (isSessionEnded_(liveSession.id)) throw new Error("SESSION_ENDED");
       var saveLiveLock = LockService.getScriptLock();
       saveLiveLock.waitLock(5000);
       try {
         var saveLiveProperties = PropertiesService.getScriptProperties();
+        var allProps = saveLiveProperties.getProperties ? saveLiveProperties.getProperties() : {};
+        var nowMs = Date.now();
+        Object.keys(allProps).forEach(function (k) {
+          if (k.indexOf("active-session:") !== 0) return;
+          var otherStudentId = k.slice("active-session:".length);
+          var rawRec = allProps[k];
+          var rec = null;
+          try { rec = rawRec ? JSON.parse(rawRec) : null; } catch (err) { rec = null; }
+          var recHb = rec ? new Date(rec.teacherHeartbeatAt || rec.updatedAt || 0).getTime() : 0;
+          if (!rec || !rec.session || !rec.session.id || isNaN(recHb) || (nowMs - recHb > LIVE_SESSION_TTL_MS) || isSessionEnded_(rec.session.id)) {
+            saveLiveProperties.deleteProperty(k);
+            return;
+          }
+          if (otherStudentId !== String(liveSession.studentId) && String(rec.session.teacherId) === String(actor.id)) {
+            throw new Error("TEACHER_SESSION_ACTIVE");
+          }
+          if (otherStudentId === String(liveSession.studentId) && String(rec.session.id) !== String(liveSession.id)) {
+            throw new Error(String(rec.session.teacherId) === String(actor.id) ? "SESSION_ALREADY_ACTIVE" : "STUDENT_SESSION_ACTIVE");
+          }
+        });
         var oldLiveJson = saveLiveProperties.getProperty("active-session:" + liveSession.studentId);
         var oldLiveRecord = oldLiveJson ? JSON.parse(oldLiveJson) : null;
         var retainedEvents = oldLiveRecord && oldLiveRecord.session && String(oldLiveRecord.session.id) === String(liveSession.id)
           ? oldLiveRecord.focusEvents || [] : [];
         var roomId = oldLiveRecord && oldLiveRecord.session.id === liveSession.id && oldLiveRecord.session.teacherId === liveSession.teacherId ? oldLiveRecord.roomId : null;
-        var liveRecord = { roomId:roomId || Utilities.getUuid(), session:liveSession, focusEvents:retainedEvents, updatedAt:new Date().toISOString() };
+        var nowIso = new Date().toISOString();
+        var liveRecord = { roomId:roomId || Utilities.getUuid(), session:liveSession, focusEvents:retainedEvents, updatedAt:nowIso, teacherHeartbeatAt:nowIso };
         var livePayload = JSON.stringify(liveRecord);
         if (Utilities.newBlob(livePayload).getBytes().length > 8500) throw new Error("Ukuran sesi langsung melebihi batas sinkronisasi.");
         saveLiveProperties.setProperty("active-session:" + liveSession.studentId, livePayload);
@@ -1043,6 +1101,7 @@ function doPost(e) {
           focusEvents.push({ id:String(body.eventId), type:"fullscreen-exit", at:new Date().toISOString() });
         }
         focusRecord.focusEvents = focusEvents.slice(-30);
+        if (!focusRecord.teacherHeartbeatAt) focusRecord.teacherHeartbeatAt = focusRecord.updatedAt;
         focusRecord.updatedAt = new Date().toISOString();
         focusProperties.setProperty(focusKey, JSON.stringify(focusRecord));
         return jsonOut_({ ok:true, eventId:String(body.eventId) });
@@ -1054,15 +1113,35 @@ function doPost(e) {
     if (action === "clearActiveSession") {
       if ((actor.role !== "guru" && actor.role !== "admin") || !body.studentId) throw new Error("FORBIDDEN");
       if (actor.role === "guru" && (!body.sessionId || !canAccessStudent_(actor, body.studentId))) throw new Error("FORBIDDEN");
-      var scriptProperties = PropertiesService.getScriptProperties();
-      var currentLive = scriptProperties.getProperty("active-session:" + body.studentId);
-      if (currentLive) {
-        var currentLiveRecord = JSON.parse(currentLive);
-        if (actor.role === "admin" || (String(currentLiveRecord.session.id) === String(body.sessionId) && String(currentLiveRecord.session.teacherId) === String(actor.id))) {
-          scriptProperties.deleteProperty("active-session:" + body.studentId);
+      var clearLock = LockService.getScriptLock();
+      clearLock.waitLock(5000);
+      try {
+        if (body.sessionId) markSessionEnded_(body.sessionId);
+        var scriptProperties = PropertiesService.getScriptProperties();
+        var currentLive = scriptProperties.getProperty("active-session:" + body.studentId);
+        if (currentLive) {
+          var currentLiveRecord = JSON.parse(currentLive);
+          if (actor.role === "admin" || (currentLiveRecord && currentLiveRecord.session && String(currentLiveRecord.session.teacherId) === String(actor.id) && (!body.sessionId || String(currentLiveRecord.session.id) === String(body.sessionId)))) {
+            scriptProperties.deleteProperty("active-session:" + body.studentId);
+          }
         }
+        if (body.sessionId && scriptProperties.getProperties) {
+          var allClearProps = scriptProperties.getProperties();
+          Object.keys(allClearProps).forEach(function (k) {
+            if (k.indexOf("active-session:") !== 0) return;
+            var raw = allClearProps[k];
+            var rec = null;
+            try { rec = raw ? JSON.parse(raw) : null; } catch (err) { rec = null; }
+            if (!rec || !rec.session || String(rec.session.id) !== String(body.sessionId)) return;
+            if (actor.role === "admin" || String(rec.session.teacherId) === String(actor.id)) {
+              scriptProperties.deleteProperty(k);
+            }
+          });
+        }
+        return jsonOut_({ ok: true });
+      } finally {
+        clearLock.releaseLock();
       }
-      return jsonOut_({ ok: true });
     }
 
     return jsonOut_({ ok: false, error: "Action POST tidak dikenal: " + action });
@@ -1073,13 +1152,14 @@ function doPost(e) {
 
 // Called only after requireAuth_. Never accept the role or room ID from the client.
 function liveToken_(actor, body) {
+  if (isSessionEnded_(body.sessionId)) throw Error("SESSION_EXPIRED");
   var props = PropertiesService.getScriptProperties();
   var record = JSON.parse(props.getProperty("active-session:" + body.studentId) || "null");
   var session = record && record.session;
   var now = Date.now();
   if (!session || !record.roomId || session.id !== body.sessionId ||
       String(session.studentId) !== String(body.studentId) ||
-      !(Date.parse(record.updatedAt) > now - 120000)) throw Error("SESSION_EXPIRED");
+      !(Date.parse(record.teacherHeartbeatAt || record.updatedAt) > now - 90000)) throw Error("SESSION_EXPIRED");
   var allowed = actor.role === "guru" && String(actor.id) === String(session.teacherId) ||
                 actor.role === "siswa" && String(actor.id) === String(session.studentId);
   var student = findUserById_(session.studentId);

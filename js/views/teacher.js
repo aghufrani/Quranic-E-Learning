@@ -37,13 +37,22 @@ import {
   updateStateRemote,
 } from "../store.js";
 import { stageArchive, flushArchives } from "../archives.js";
-import { ensureAllStudentAnnotationsLoaded, saveAnnotationToDrive, uploadAudioToDrive } from "../api.js";
+import {
+  ensureAllStudentAnnotationsLoaded,
+  fetchActiveSessionRecord,
+  isGasConnected,
+  saveAnnotationToDrive,
+  uploadAudioToDrive,
+} from "../api.js";
+import { endLiveSessionSync } from "../app.js";
 import {
   flushPendingAudioUploads,
   formatAudioTime,
   getRecordingStatus,
   getSessionPlayableDataUrl,
+  hasPendingAudioUploads,
   mountSessionAudioPlayer,
+  onPendingAudioUploadsSettled,
   resolveMediaDataUrl,
   startSessionRecording,
   stopSessionRecording,
@@ -70,7 +79,7 @@ import {
   isIqroBook,
   isUmmiBook,
 } from "../bookCalibration.js";
-import { mountInteractiveReader } from "../reader.js?v=20270102a";
+import { mountInteractiveReader } from "../reader.js?v=20270102b";
 import {
   categoryMeta,
   esc,
@@ -337,6 +346,9 @@ function startSessionForStudent(teacher, student) {
     .catch(() => {
       showToast(`Sesi bersama ${student.name} dimulai (izinkan mikrofon untuk rekaman otomatis).`);
     });
+  } finally {
+    startingSessionLock = false;
+  }
 }
 
 function renderTeacherDashboard(container, teacher) {
@@ -360,9 +372,14 @@ function renderTeacherDashboard(container, teacher) {
                    </div>
                  </div>
                </div>
-               <button type="button" class="btn btn-primary btn-sm" id="btn-resume-active">
-                 ${icon("play")} Lanjutkan Sesi
-               </button>
+               <div class="row" style="gap:8px;">
+                 <button type="button" class="btn btn-ghost btn-sm" id="btn-dash-cancel-active" style="color:var(--jali);">
+                   ${icon("stop")} Hentikan Sesi
+                 </button>
+                 <button type="button" class="btn btn-primary btn-sm" id="btn-resume-active">
+                   ${icon("play")} Lanjutkan Sesi
+                 </button>
+               </div>
              </div>
            </div>`
         : ""
@@ -623,6 +640,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
 
   container.querySelector("#btn-cancel-session")?.addEventListener("click", () => {
     if (!confirm("Batalkan sesi ini? Draf evaluasi dan penilaian lisan tidak akan diterbitkan.")) return;
+    endLiveSessionSync(active.studentId, active.id);
     stopSessionRecording().catch(() => {});
     updateState((st) => {
       st.activeSession = null;
@@ -1940,6 +1958,234 @@ function lessonTarget(mod, passed) {
   return {page,text:`Lanjut ke hal. ${page}`};
 }
 
+function getSessionPinsFor(studentId, sess) {
+  if (!studentId || !sess) return [];
+  const allPins = getStudentAllPins(studentId);
+  const startMs = sess.startedAt ? new Date(sess.startedAt).getTime() : NaN;
+  const endMs = sess.endedAt ? new Date(sess.endedAt).getTime() : NaN;
+  return allPins
+    .filter((p) => {
+      if (p.sessionId && String(p.sessionId) === String(sess.id)) return true;
+      if (p.updatedSessionId && String(p.updatedSessionId) === String(sess.id)) return true;
+      if (!p.sessionId && p.createdAt && !Number.isNaN(startMs)) {
+        const cMs = new Date(p.createdAt).getTime();
+        if (!Number.isNaN(cMs) && cMs >= startMs && (Number.isNaN(endMs) || cMs <= endMs)) return true;
+      }
+      return false;
+    })
+    .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+}
+
+function formatSessionPageLabel(bookId, page) {
+  const bk = getBookById(bookId);
+  if (bookId === "book_quran") {
+    try {
+      const r = pageRange(page);
+      const s = getSurahByNum(r.firstSurah);
+      return `Mushaf Al-Qur'an • Hal. ${page} (QS. ${s.name} ${r.firstAyah}–${r.lastAyah})`;
+    } catch { /* fallback */ }
+  }
+  return `${bk?.title || bookId} • Hal. ${page}`;
+}
+
+function getSessionAnnotatedPagesFor(studentId, sess) {
+  const map = new Map();
+  if (!studentId || !sess) return [];
+  const addOrUpdate = (bookId, page, modeHint) => {
+    if (!bookId || !page) return null;
+    const pg = Number(page) || 1;
+    const k = `${bookId}::${pg}`;
+    if (!map.has(k)) {
+      map.set(k, {
+        bookId,
+        page: pg,
+        mode: modeHint || (bookId === "book_quran" ? "tahfidz" : "tahsin"),
+        pinCount: 0,
+        strokeCount: 0,
+        maskCount: 0,
+        isModulePage: false,
+      });
+    }
+    return map.get(k);
+  };
+
+  // Seed with the session's Tahsin & Tahfidz pages (always accessible for adding/editing pins)
+  const modList = selectedModules(sess);
+  const ranges = [];
+  if (modList.includes("tahsin") && sess.modules?.tahsin?.bookId) {
+    const m = sess.modules.tahsin;
+    const p1 = Number(m.page) || 1;
+    const p2 = Number(m.endPage || p1) || p1;
+    ranges.push({ bookId: m.bookId, start: Math.min(p1, p2), end: Math.max(p1, p2), mode: "tahsin" });
+    const e = addOrUpdate(m.bookId, p1, "tahsin");
+    if (e) e.isModulePage = true;
+    if (p2 !== p1) {
+      const e2 = addOrUpdate(m.bookId, p2, "tahsin");
+      if (e2) e2.isModulePage = true;
+    }
+  }
+  if (modList.includes("tahfidz") && sess.modules?.tahfidz?.bookId) {
+    const m = sess.modules.tahfidz;
+    const p1 = Number(m.page) || 1;
+    const p2 = Number(m.endPage || p1) || p1;
+    ranges.push({ bookId: m.bookId, start: Math.min(p1, p2), end: Math.max(p1, p2), mode: "tahfidz" });
+    const e = addOrUpdate(m.bookId, p1, "tahfidz");
+    if (e) e.isModulePage = true;
+    if (p2 !== p1) {
+      const e2 = addOrUpdate(m.bookId, p2, "tahfidz");
+      if (e2) e2.isModulePage = true;
+    }
+  }
+
+  const inRanges = (bookId, pg) => ranges.some((r) => r.bookId === bookId && pg >= r.start && pg <= r.end);
+  const prefix = `${studentId}::`;
+  const ann = getState().annotations || {};
+  for (const [key, data] of Object.entries(ann)) {
+    if (!key.startsWith(prefix) || !data) continue;
+    const [, bookId, pageStr] = key.split("::");
+    const pg = Number(pageStr);
+    const pins = Array.isArray(data.pins) ? data.pins : [];
+    const strokes = Array.isArray(data.strokes) ? data.strokes : [];
+    const maskCount = (Array.isArray(data.wordMask) ? data.wordMask.length : 0) + (Array.isArray(data.blurRegions) ? data.blurRegions.length : 0);
+    const sessPinsHere = pins.filter((p) => p.sessionId === sess.id || p.updatedSessionId === sess.id);
+    const sessStrokesHere = strokes.filter((st) => st.sessionId === sess.id);
+    const fallsInSessionRange = inRanges(bookId, pg);
+    if (sessPinsHere.length || sessStrokesHere.length || (fallsInSessionRange && (pins.length || strokes.length || maskCount))) {
+      const entry = addOrUpdate(bookId, pg, bookId === "book_quran" ? "tahfidz" : "tahsin");
+      if (entry) {
+        entry.pinCount = pins.length;
+        entry.strokeCount = strokes.length;
+        entry.maskCount = maskCount;
+      }
+    }
+  }
+
+  // Also backfill counts on seeded module pages
+  for (const entry of map.values()) {
+    const data = ann[getAnnotationKey(studentId, entry.bookId, entry.page)];
+    if (data) {
+      entry.pinCount = (data.pins || []).length;
+      entry.strokeCount = (data.strokes || []).length;
+      entry.maskCount = (data.wordMask || []).length + (data.blurRegions || []).length;
+    }
+  }
+
+  return [...map.values()].sort((a, b) => {
+    if (a.mode !== b.mode) return a.mode === "tahsin" ? -1 : 1;
+    return a.page - b.page;
+  });
+}
+
+function openSessionPageAnnotatorModal({ studentId, bookId, page, mode, sessionId, onDone }) {
+  let doneCalled = false;
+  const finish = () => {
+    if (doneCalled) return;
+    doneCalled = true;
+    onDone?.();
+  };
+  openModal({
+    title: `${icon("bookOpen")} Review &amp; Edit Pin — ${esc(formatSessionPageLabel(bookId, page))}`,
+    wide: true,
+    onClose: finish,
+    bodyHtml: `<div id="modal-session-annotator"></div>`,
+    footerHtml: `<button type="button" class="btn btn-primary" id="modal-annotator-done">${icon("check")} Selesai &amp; Perbarui Daftar Pin</button>`,
+    onMount: (root, close) => {
+      const host = root.querySelector("#modal-session-annotator");
+      mountInteractiveReader(host, {
+        studentId,
+        bookId,
+        page,
+        mode: mode || (bookId === "book_quran" ? "tahfidz" : "tahsin"),
+        editable: true,
+        sessionId,
+        allowBookSwitch: false,
+      });
+      root.querySelector("#modal-annotator-done")?.addEventListener("click", () => {
+        host.disposeReader?.();
+        close();
+        finish();
+      });
+    },
+  });
+}
+
+function openQuickEditPinTemplatesModal(studentId, pin, onSaved) {
+  if (!pin) return;
+  const catOrder = { jali: 0, khafi: 1, lazim: 2 };
+  const ordered = () => [...getState().errorTemplates].sort((a, b) => (catOrder[a.category] ?? 9) - (catOrder[b.category] ?? 9));
+  const selectedIds = new Set(
+    getPinErrors(pin)
+      .map((e) => e.templateId)
+      .filter((id) => getState().errorTemplates.some((t) => t.id === id))
+  );
+  const renderChips = () =>
+    ordered()
+      .map(
+        (t) => `<button type="button" class="tag-chip ${esc(t.category)} ${selectedIds.has(t.id) ? "selected" : ""}" data-qedit-tpl="${esc(t.id)}">${selectedIds.has(t.id) ? "✓ " : "+ "}${esc(t.label)}</button>`
+      )
+      .join("");
+
+  openModal({
+    title: `${icon("pen")} Edit Template &amp; Catatan Pin`,
+    wide: true,
+    bodyHtml: `
+      <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:10px;">
+        ${esc(formatSessionPageLabel(pin.bookId, pin.page))}
+      </div>
+      <div class="form-group">
+        <label class="form-label">Template Kesalahan (<span id="qedit-pin-cnt">${selectedIds.size}</span>)</label>
+        <div class="quick-tags" id="qedit-pin-chips">${renderChips()}</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="qedit-pin-note">Catatan Perbaikan</label>
+        <textarea id="qedit-pin-note" class="textarea" rows="3" placeholder="Tuliskan catatan perbaikan bacaan...">${esc(pin.note || "")}</textarea>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-secondary" id="qedit-pin-cancel">Batal</button>
+      <button type="button" class="btn btn-primary" id="qedit-pin-save">${icon("check")} Simpan Perubahan Pin</button>
+    `,
+    onMount: (root, close) => {
+      const bind = () => {
+        root.querySelectorAll("[data-qedit-tpl]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const id = btn.dataset.qeditTpl;
+            if (selectedIds.has(id)) selectedIds.delete(id);
+            else selectedIds.add(id);
+            root.querySelector("#qedit-pin-cnt").textContent = String(selectedIds.size);
+            root.querySelector("#qedit-pin-chips").innerHTML = renderChips();
+            bind();
+          });
+        });
+      };
+      bind();
+      root.querySelector("#qedit-pin-cancel")?.addEventListener("click", close);
+      root.querySelector("#qedit-pin-save")?.addEventListener("click", () => {
+        const noteVal = root.querySelector("#qedit-pin-note")?.value.trim() || "";
+        const allTpls = getState().errorTemplates;
+        const errs = [...selectedIds]
+          .map((id) => allTpls.find((t) => t.id === id))
+          .filter(Boolean)
+          .map((t) => ({ category: t.category, templateId: t.id, templateLabel: t.label, tip: t.tip }));
+        const key = getAnnotationKey(studentId, pin.bookId, pin.page);
+        let snap = null;
+        updateStateQuiet((st) => {
+          const target = st.annotations[key]?.pins?.find((x) => x.id === pin.id);
+          if (target) {
+            if (errs.length) target.errors = errs;
+            target.note = noteVal;
+            snap = st.annotations[key];
+          }
+        });
+        if (snap) saveAnnotationToDrive(studentId, pin.bookId, pin.page, snap);
+        close();
+        showToast("Template & catatan pin diperbarui.");
+        onSaved?.();
+      });
+    },
+  });
+}
+
 function renderStep5Evaluation(container, active, setStep) {
   const grades = GRADE_OPTIONS;
   const student = getUserById(active.studentId);
@@ -2159,6 +2405,9 @@ function renderStep5Evaluation(container, active, setStep) {
   `;
 
   // Bind inline pin detail note (debounced Drive sync) & voice recorder inside Evaluation step!
+  let dirtyEvalForm = false;
+  container.addEventListener("input", () => { dirtyEvalForm = true; }, { once: true });
+
   const pinSaveTimers = new Map();
   const pendingPinSnaps = new Map();
   const flushPendingPinSaves = () => {
@@ -2171,6 +2420,63 @@ function renderStep5Evaluation(container, active, setStep) {
       saveAnnotationToDrive(active.studentId, meta.bookId, meta.page, meta.snap);
     }
   };
+
+  container.querySelectorAll("[data-eval-open-page]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      flushPendingPinSaves();
+      const [bId, pgStr, mode] = btn.dataset.evalOpenPage.split("::");
+      openSessionPageAnnotatorModal({
+        studentId: active.studentId,
+        bookId: bId,
+        page: Number(pgStr) || 1,
+        mode: mode || (bId === "book_quran" ? "tahfidz" : "tahsin"),
+        sessionId: active.id,
+        onDone: () => {
+          if (container.isConnected) renderStep5Evaluation(container, getState().activeSession || active, setStep);
+        },
+      });
+    });
+  });
+
+  container.querySelectorAll("[data-eval-edit-pin-tpl]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      flushPendingPinSaves();
+      const pin = sessionPins.find((x) => x.id === btn.dataset.evalEditPinTpl);
+      if (!pin) return;
+      openQuickEditPinTemplatesModal(active.studentId, pin, () => {
+        if (container.isConnected) renderStep5Evaluation(container, getState().activeSession || active, setStep);
+      });
+    });
+  });
+
+  container.querySelectorAll("[data-eval-del-pin]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!confirm("Hapus pin koreksi ini?")) return;
+      const pinId = btn.dataset.evalDelPin;
+      const bId = btn.dataset.pinBook;
+      const pg = Number(btn.dataset.pinPage);
+      const key = getAnnotationKey(active.studentId, bId, pg);
+      let snap = null;
+      updateStateQuiet((st) => {
+        const entry = st.annotations[key];
+        if (!entry) return;
+        entry.pins = (entry.pins || []).filter((x) => x.id !== pinId);
+        snap = entry;
+      });
+      if (snap) saveAnnotationToDrive(active.studentId, bId, pg, snap);
+      showToast("Pin koreksi dihapus.");
+      if (container.isConnected) renderStep5Evaluation(container, getState().activeSession || active, setStep);
+    });
+  });
+
+  const beforePinCount = sessionPins.length;
+  ensureAllStudentAnnotationsLoaded(active.studentId).then((ok) => {
+    if (!ok || dirtyEvalForm || !container.isConnected || getState().activeSession?.currentStep !== 7) return;
+    const afterPins = getSessionPinsFor(active.studentId, getState().activeSession || active);
+    if (afterPins.length !== beforePinCount) {
+      renderStep5Evaluation(container, getState().activeSession || active, setStep);
+    }
+  });
 
   container.querySelectorAll("[data-eval-pin-note]").forEach((inp) => {
     inp.addEventListener("input", () => {
@@ -2628,7 +2934,8 @@ async function openPostSessionDetailModal(sessionId) {
   const student = getUserById(sess.studentId);
 
   await ensureAllStudentAnnotationsLoaded(sess.studentId).catch(() => {});
-  const sessionPins = getStudentAllPins(sess.studentId).filter((p) => p.sessionId === sess.id);
+  const sessionPins = getSessionPinsFor(sess.studentId, sess);
+  const sessionPages = getSessionAnnotatedPagesFor(sess.studentId, sess);
 
   let summaryAudio = await resolveMediaDataUrl(sess.studentId, sess.summaryAudioFileId, sess.summaryAudioUrl);
   let proofImage = await resolveMediaDataUrl(sess.studentId, sess.proofImageFileId, sess.proofImageUrl);
@@ -2666,6 +2973,23 @@ async function openPostSessionDetailModal(sessionId) {
       </div>
 
       <div id="post-sess-player-slot" style="margin-bottom:14px;"></div>
+
+      ${
+        sessionPages.length
+          ? `<div style="border:1px solid var(--border); border-radius:10px; padding:10px 12px; background:#fff; margin-bottom:14px;">
+               <div style="font-size:12px; font-weight:700; color:var(--primary); margin-bottom:6px;">${icon("bookOpen")} Buka &amp; Edit Pin di Mushaf / Buku Sesi Ini</div>
+               <div class="row" style="gap:6px; flex-wrap:wrap;">
+                 ${sessionPages
+                   .map(
+                     (pg) => `<button type="button" class="btn btn-secondary btn-sm" data-post-open-page="${esc(pg.bookId)}::${pg.page}::${esc(pg.mode)}">
+                       ${pg.bookId === "book_quran" ? "🧠 Mushaf" : "📖 Tahsin"} Hal. ${pg.page} (${pg.pinCount} pin)
+                     </button>`
+                   )
+                   .join("")}
+               </div>
+             </div>`
+          : ""
+      }
 
       <div class="form-group">
         <label class="form-label">1. Detail Komentar &amp; Rekaman Suara per Pin (${sessionPins.length} Pin)</label>
@@ -2750,6 +3074,21 @@ async function openPostSessionDetailModal(sessionId) {
           if (p) cleanups.push(() => p.destroy?.());
         }).catch(() => {});
       }
+
+      root.querySelectorAll("[data-post-open-page]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [bId, pgStr, mode] = btn.dataset.postOpenPage.split("::");
+          teardown(true);
+          openSessionPageAnnotatorModal({
+            studentId: sess.studentId,
+            bookId: bId,
+            page: Number(pgStr) || 1,
+            mode: mode || (bId === "book_quran" ? "tahfidz" : "tahsin"),
+            sessionId: sess.id,
+            onDone: () => openPostSessionDetailModal(sess.id),
+          });
+        });
+      });
 
       root.querySelectorAll("[data-post-seek-ms]").forEach((btn) => {
         btn.addEventListener("click", () => {
