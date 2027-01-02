@@ -1,6 +1,5 @@
-// Student Portal: Pre-Session Check-in & Schedule Punctuality, Live Follow-Teacher Screen
-// (displays ONLY what Teacher is showing during active session with opaque Ayat Blur!),
-// Contextual Appreciation, Full Recitation Audio, and Direct Annotated PDF Review.
+// Student Portal: Pre-Session Check-in & Schedule Punctuality, Book-Only Live Follow-Teacher Screen,
+// Contextual Appreciation, Cross-Device Session Audio, Full Pin/Note Directory & Annotated PDF Review.
 import { icon } from "../icons.js";
 import {
   calibratePunctuality,
@@ -22,21 +21,30 @@ import {
   STEP_META,
   updateState,
 } from "../store.js";
-import { mountInteractiveReader } from "../reader.js?v=20261231f";
+import { ensureAllStudentAnnotationsLoaded } from "../api.js";
+import { mountSessionAudioPlayer, playSessionAudioAt, resolveMediaDataUrl } from "../sessionAudio.js";
+import { mountPinDirectory } from "../pinDirectory.js";
+import { mountInteractiveReader } from "../reader.js?v=20270102a";
 import { categoryMeta, esc, gradeBadge, modeBadge, showToast } from "../ui.js";
 
 let reviewContext = {
+  studentId: null,
   bookId: null,
   page: null,
   mode: "tahsin",
+  selectedPinId: null,
 };
+
+let activeDashboardPlayer = null;
+let activeDirHandle = null;
 
 import { renderModule, renderPerformance, renderOral } from "./tajwid.js";
 
-const LIVE_MODULE_LABELS = {tahsin:"Tahsin", tahfidz:"Tahfidz", tajwid:"Materi Tajwid"};
+const LIVE_MODULE_LABELS = { tahsin: "Tahsin", tahfidz: "Tahfidz", tajwid: "Materi Tajwid" };
 function liveModuleSummary(active) {
   return selectedModulesFor(active).map((key) => LIVE_MODULE_LABELS[key]).filter(Boolean).join(" + ") || "Belum dipilih";
 }
+
 function requestStudentFullscreen() {
   const request = document.documentElement.requestFullscreen;
   if (!request) {
@@ -44,7 +52,7 @@ function requestStudentFullscreen() {
     return;
   }
   try {
-    Promise.resolve(request.call(document.documentElement, {navigationUI:"hide"})).catch(() => {
+    Promise.resolve(request.call(document.documentElement, { navigationUI: "hide" })).catch(() => {
       showToast("Fullscreen diblokir peramban. Ketuk tombol fullscreen sekali lagi untuk mengizinkan.");
     });
   } catch {
@@ -55,9 +63,14 @@ function requestStudentFullscreen() {
 }
 
 export function renderStudentView(container, route) {
+  activeDashboardPlayer?.destroy?.();
+  activeDashboardPlayer = null;
+  activeDirHandle?.destroy?.();
+  activeDirHandle = null;
+
   const me = getCurrentUser();
   if (!me) return;
-  if (reviewContext.studentId !== me.id) reviewContext = {studentId:me.id};
+  if (reviewContext.studentId !== me.id) reviewContext = { studentId: me.id };
 
   if (route === "tajwid") return renderModule(container, me);
   if (route === "performance") return renderPerformance(container, [me]);
@@ -72,12 +85,12 @@ export function renderStudentView(container, route) {
   renderStudentDashboard(container, me);
 }
 
-function openPdfAt(bookId, page, mode) {
+function openPdfAt(bookId, page, mode, selectedPinId = null) {
   if (!isBookAvailableToStudents(bookId)) {
     showToast("Buku ini belum tersedia untuk siswa. Silakan hubungi Admin.");
     return;
   }
-  reviewContext = {studentId:getCurrentUser().id, bookId, page, mode};
+  reviewContext = { studentId: getCurrentUser().id, bookId, page, mode, selectedPinId };
   updateState((st) => {
     st.activeRoute = "review";
   });
@@ -89,8 +102,8 @@ function availableProgressBook(progress, subject) {
   const books = getBooksAvailableToStudents();
   const fallback = books.find((book) => book.category === subject || book.category === "both");
   return fallback
-    ? {...saved, bookId:fallback.id, page:1, bookPage:1, label:`Mulai dari ${fallback.title}`, nextTarget:"Mulai dari halaman awal"}
-    : {...saved, bookId:null, page:1, bookPage:1, label:"Belum ada buku yang dibuka", nextTarget:"Admin belum membuka buku ajar"};
+    ? { ...saved, bookId: fallback.id, page: 1, bookPage: 1, label: `Mulai dari ${fallback.title}`, nextTarget: "Mulai dari halaman awal" }
+    : { ...saved, bookId: null, page: 1, bookPage: 1, label: "Belum ada buku yang dibuka", nextTarget: "Admin belum membuka buku ajar" };
 }
 
 function renderStudentLiveFollow(container, student) {
@@ -162,28 +175,34 @@ function renderStudentLiveFollow(container, student) {
   const liveBookId = active.liveViewBookId || modCfg.bookId;
   const livePage = active.liveViewPage || modCfg.page || 1;
   const liveMode = active.liveViewMode || activeMod;
+  const isBookOnly = stepNum === 4 || stepNum === 5;
 
-  container.innerHTML = `
-    <div class="card" style="margin-bottom:14px; border:1.5px solid #99d5c0; background:linear-gradient(95deg, #ebf9f4 0%, #ffffff 70%);">
-      <div class="card-body row-between" style="padding:12px 18px;">
-        <div class="row" style="gap:10px;">
-          <span class="badge badge-live"><span class="live-dot"></span> SESI BERLANGSUNG</span>
-          <div>
-            <div style="font-weight:800; font-size:14.5px;">Mengikuti Layar ${esc(teacher?.name || "Guru")}</div>
-            <div style="font-size:12px; color:var(--text-secondary);">
-              Tahap ${stepNum}/8: <strong>${esc(STEP_META[stepNum - 1]?.label || "")}</strong> • Media: <strong>${esc(active.meetingChannel || "Zoom")}</strong>
+  container.innerHTML = isBookOnly
+    ? `
+      <button type="button" class="btn btn-primary btn-sm student-fullscreen-fab" id="btn-enter-student-fullscreen" data-student-fullscreen-button ${document.fullscreenElement ? "hidden" : ""}>Fullscreen</button>
+      <div id="student-follow-stage" class="student-follow-book-only"></div>
+    `
+    : `
+      <div class="card" style="margin-bottom:14px; border:1.5px solid #99d5c0; background:linear-gradient(95deg, #ebf9f4 0%, #ffffff 70%);">
+        <div class="card-body row-between" style="padding:12px 18px;">
+          <div class="row" style="gap:10px;">
+            <span class="badge badge-live"><span class="live-dot"></span> SESI BERLANGSUNG</span>
+            <div>
+              <div style="font-weight:800; font-size:14.5px;">Mengikuti Layar ${esc(teacher?.name || "Guru")}</div>
+              <div style="font-size:12px; color:var(--text-secondary);">
+                Tahap ${stepNum}/8: <strong>${esc(STEP_META[stepNum - 1]?.label || "")}</strong> • Media: <strong>${esc(active.meetingChannel || "Zoom")}</strong>
+              </div>
             </div>
           </div>
-        </div>
-        <div class="row" style="gap:8px;">
-          <span class="badge badge-primary">Mode Pantau Siswa (Read-Only)</span>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-enter-student-fullscreen" data-student-fullscreen-button ${document.fullscreenElement ? "hidden" : ""}>Masuk Fullscreen</button>
+          <div class="row" style="gap:8px;">
+            <span class="badge badge-primary">Mode Pantau Siswa (Read-Only)</span>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-enter-student-fullscreen" data-student-fullscreen-button ${document.fullscreenElement ? "hidden" : ""}>Masuk Fullscreen</button>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div id="student-follow-stage"></div>
-  `;
+      <div id="student-follow-stage"></div>
+    `;
 
   const stage = container.querySelector("#student-follow-stage");
 
@@ -231,7 +250,7 @@ function renderStudentLiveFollow(container, student) {
         </div>
       </div>
     `;
-  } else if (stepNum === 4 || stepNum === 5) {
+  } else if (isBookOnly) {
     stage.innerHTML = `<div id="student-follow-reader"></div>`;
     const mount = stage.querySelector("#student-follow-reader");
     mount.reader = mountInteractiveReader(mount, {
@@ -296,7 +315,6 @@ function renderStudentDashboard(container, student) {
   const tahfidz = availableProgressBook(student.progress?.tahfidz, "both");
 
   container.innerHTML = `
-    <!-- Active Teacher Session Banner OR Pre-Session Portal Check-in -->
     ${
       hasLive
         ? `<div class="card" style="margin-bottom:18px; border:1.5px solid #fca5a5; background:linear-gradient(95deg, #fff5f5 0%, #ffffff 70%);">
@@ -340,31 +358,21 @@ function renderStudentDashboard(container, student) {
            </div>`
     }
 
-    <!-- Contextual Appreciation Card from Latest Evaluation -->
     ${
-      latestSession && latestSession.appreciation
+      latestSession && (latestSession.appreciation || latestSession.fullAudioFileId || latestSession.fullRecitationAudioUrl || (latestSession.audioSegments?.length) || latestSession.summaryAudioUrl || latestSession.summaryAudioFileId)
         ? `<div class="appreciation-card" style="margin-bottom:20px; padding:18px 20px;">
              <div class="row-between" style="margin-bottom:8px;">
                <span class="badge badge-success">${icon("sparkles")} Apresiasi Pertemuan Terakhir (${formatDateId(latestSession.startedAt)})</span>
                <span style="font-size:12px; color:var(--text-secondary);">Dari ${esc(teacher?.name || "Guru Pengampu")}</span>
              </div>
-             <p style="margin:0; font-size:14.5px; font-weight:600; color:#12382f; line-height:1.6;">
-               "${esc(latestSession.appreciation)}"
-             </p>
-             <div class="row" style="margin-top:10px; gap:10px;">
-               ${
-                 latestSession.fullRecitationAudioUrl
-                   ? `<div class="audio-pill">
-                        <span style="font-size:12px; font-weight:700; color:var(--gold);">Rekaman Full Setoran:</span>
-                        <audio controls preload="auto" src="${latestSession.fullRecitationAudioUrl}"></audio>
-                      </div>`
-                   : ""
-               }
+             ${latestSession.appreciation ? `<p style="margin:0 0 10px; font-size:14.5px; font-weight:600; color:#12382f; line-height:1.6;">"${esc(latestSession.appreciation)}"</p>` : ""}
+             <div id="student-latest-full-audio" style="margin-bottom:8px;"></div>
+             <div id="student-latest-sum-audio">
                ${
                  latestSession.summaryAudioUrl
                    ? `<div class="audio-pill">
                         <span style="font-size:12px; font-weight:700; color:var(--primary);">Pesan Suara Guru:</span>
-                        <audio controls preload="auto" src="${latestSession.summaryAudioUrl}"></audio>
+                        <audio controls preload="none" src="${latestSession.summaryAudioUrl}"></audio>
                       </div>`
                    : ""
                }
@@ -373,7 +381,6 @@ function renderStudentDashboard(container, student) {
         : ""
     }
 
-    <!-- Dual Progress Cards -->
     <div class="grid-2" style="margin-bottom:20px;">
       <div class="card" style="border-top:4px solid var(--primary);">
         <div class="card-body">
@@ -443,7 +450,6 @@ function renderStudentDashboard(container, student) {
       </div>
     </div>
 
-    <!-- Direct Annotated PDF Files List -->
     <div class="card" style="margin-bottom:20px;">
       <div class="card-header">
         <div>
@@ -494,7 +500,7 @@ function renderStudentDashboard(container, student) {
             <h3 class="card-title">${icon("pin")} Daftar Pin Koreksi Terbaru</h3>
             <p class="card-subtitle">Klik kartu untuk langsung loncat ke halaman PDF tersebut.</p>
           </div>
-          <span class="badge badge-neutral">${pins.length} pin</span>
+          <button type="button" class="btn btn-soft btn-sm" id="btn-open-all-pins">Lihat Semua (${pins.length})</button>
         </div>
         <div class="card-body stack" style="gap:10px;">
           ${
@@ -506,8 +512,8 @@ function renderStudentDashboard(container, student) {
                     const errs = getPinErrors(p);
                     const bk = getBookById(p.bookId);
                     return `
-                      <div class="ann-item" data-open-pdf="${esc(p.bookId)}" data-open-page="${p.page}">
-                        <div class="row-between" style="margin-bottom:6px;">
+                      <div class="ann-item" data-open-pdf="${esc(p.bookId)}" data-open-page="${p.page}" data-pin-id="${esc(p.id)}">
+                        <div class="row-between" style="margin-bottom:6px; gap:6px; flex-wrap:wrap;">
                           <div class="quick-tags">
                             ${errs
                               .map((e) => {
@@ -526,12 +532,16 @@ function renderStudentDashboard(container, student) {
                         <div style="font-size:12.5px; color:var(--text-secondary);">${esc(p.note || errs.map((e) => e.tip).filter(Boolean).join(" "))}</div>
                         ${
                           typeof p.audioOffsetMs === "number"
-                            ? `<div style="font-size:11.5px; color:var(--primary,#0f766e); margin-top:4px;">🎙️ Momen rekaman guru: ${String(Math.floor(p.audioOffsetMs / 60000)).padStart(2, "0")}:${String(Math.floor((p.audioOffsetMs % 60000) / 1000)).padStart(2, "0")}</div>`
+                            ? `<div style="margin-top:6px;">
+                                 <button type="button" class="btn btn-primary btn-sm" data-dash-play-pin="${esc(p.id)}" data-dash-sess="${esc(p.sessionId || "")}" data-dash-offset="${p.audioOffsetMs}">
+                                   ▶ Dengarkan (${String(Math.floor(p.audioOffsetMs / 60000)).padStart(2, "0")}:${String(Math.floor((p.audioOffsetMs % 60000) / 1000)).padStart(2, "0")})
+                                 </button>
+                               </div>`
                             : ""
                         }
                         ${
                           p.audioDataUrl
-                            ? `<div class="audio-pill" style="margin-top:8px;"><audio controls preload="auto" src="${p.audioDataUrl}"></audio></div>`
+                            ? `<div class="audio-pill" style="margin-top:8px;"><audio controls preload="none" src="${p.audioDataUrl}"></audio></div>`
                             : ""
                         }
                       </div>`;
@@ -569,12 +579,12 @@ function renderStudentDashboard(container, student) {
                         </div>
                       </div>
                       ${
-                        sess.modules.tahsin
+                        sess.modules?.tahsin
                           ? `<div style="font-size:12.5px;">📖 Tahsin: ${esc(sess.modules.tahsin.rangeLabel)} ${gradeBadge(sess.modules.tahsin.grade)}</div>`
                           : ""
                       }
                       ${
-                        sess.modules.tahfidz
+                        sess.modules?.tahfidz
                           ? `<div style="font-size:12.5px; margin-top:3px;">🧠 Tahfidz: ${esc(sess.modules.tahfidz.rangeLabel)} ${gradeBadge(sess.modules.tahfidz.grade)}</div>`
                           : ""
                       }
@@ -591,6 +601,37 @@ function renderStudentDashboard(container, student) {
       </div>
     </div>
   `;
+
+  // Load full audio & summary audio for latest session
+  if (latestSession) {
+    const fullSlot = container.querySelector("#student-latest-full-audio");
+    if (fullSlot && (latestSession.fullRecitationAudioUrl || latestSession.fullAudioFileId || latestSession.audioSegments?.length)) {
+      const latestPins = getStudentAllPins(student.id).filter((p) => p.sessionId === latestSession.id);
+      mountSessionAudioPlayer(fullSlot, {
+        sessionId: latestSession.id,
+        studentId: student.id,
+        sessionObj: latestSession,
+        pins: latestPins,
+        fallbackUrl: latestSession.fullRecitationAudioUrl || null,
+      }).then((player) => { if (player) activeDashboardPlayer = player; });
+    }
+    const sumSlot = container.querySelector("#student-latest-sum-audio");
+    if (sumSlot && !latestSession.summaryAudioUrl && latestSession.summaryAudioFileId) {
+      resolveMediaDataUrl(student.id, latestSession.summaryAudioFileId, null).then((url) => {
+        if (url && sumSlot.isConnected) {
+          sumSlot.innerHTML = `<div class="audio-pill"><span style="font-size:12px; font-weight:700; color:var(--primary);">Pesan Suara Guru:</span><audio controls preload="none" src="${url}"></audio></div>`;
+        }
+      });
+    }
+  }
+
+  // Trigger background fetch of all annotations once so dashboard pin cards populate immediately
+  ensureAllStudentAnnotationsLoaded(student.id).then((updated) => {
+    if (updated && container.isConnected && getState().activeRoute === "dashboard") {
+      const newCount = getStudentAllPins(student.id).filter((pin) => isBookAvailableToStudents(pin.bookId)).length;
+      if (newCount !== pins.length) renderStudentDashboard(container, getCurrentUser() || student);
+    }
+  });
 
   container.querySelector("#btn-enter-live-follow")?.addEventListener("click", () => {
     requestStudentFullscreen();
@@ -623,12 +664,38 @@ function renderStudentDashboard(container, student) {
     if (tahfidz.bookId) openPdfAt(tahfidz.bookId, tahfidz.page || 545, "tahfidz");
   });
 
+  container.querySelector("#btn-open-all-pins")?.addEventListener("click", () => {
+    const first = pins[0];
+    if (first) openPdfAt(first.bookId, first.page, first.bookId === "book_quran" ? "tahfidz" : "tahsin", first.id);
+    else if (tahsin.bookId) openPdfAt(tahsin.bookId, tahsin.page || 1, "tahsin");
+  });
+
+  container.querySelectorAll("[data-dash-play-pin]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const sessId = btn.dataset.dashSess;
+      const offsetMs = Number(btn.dataset.dashOffset);
+      const sessObj = sessions.find((x) => x.id === sessId) || null;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Memuat…";
+      const ok = await playSessionAudioAt(sessId, offsetMs, {
+        studentId: student.id,
+        sessionObj: sessObj,
+        fallbackUrl: sessObj?.fullRecitationAudioUrl || null,
+      });
+      btn.disabled = false;
+      btn.textContent = orig;
+      if (!ok) showToast("Rekaman sesi belum tersedia di server/perangkat ini.", "error");
+    });
+  });
+
   container.querySelectorAll("[data-open-pdf]").forEach((el) => {
     el.addEventListener("click", (e) => {
-      if (e.target.tagName === "AUDIO") return;
+      if (e.target.closest("button, audio")) return;
       const bId = el.dataset.openPdf;
       const pg = Number(el.dataset.openPage || 1);
-      openPdfAt(bId, pg, bId === "book_quran" ? "tahfidz" : "tahsin");
+      openPdfAt(bId, pg, bId === "book_quran" ? "tahfidz" : "tahsin", el.dataset.pinId || null);
     });
   });
   container.querySelectorAll("[data-open-available-book]").forEach((button) => {
@@ -640,13 +707,14 @@ function renderStudentDashboard(container, student) {
 }
 
 function renderStudentReview(container, student) {
-  const tahsin = availableProgressBook(student.progress?.tahsin || {page:1}, "tahsin");
-  const tahfidz = availableProgressBook(student.progress?.tahfidz || {bookId:"book_quran",page:545}, "both");
+  const tahsin = availableProgressBook(student.progress?.tahsin || { page: 1 }, "tahsin");
+  const tahfidz = availableProgressBook(student.progress?.tahfidz || { bookId: "book_quran", page: 545 }, "both");
 
   const requestedBook = reviewContext.bookId || tahsin.bookId;
   const activeBook = isBookAvailableToStudents(requestedBook) ? requestedBook : tahsin.bookId;
   const activePage = reviewContext.page || tahsin.page || 1;
   const activeMode = reviewContext.mode || "tahsin";
+  const initialSelectedPinId = reviewContext.selectedPinId || null;
 
   container.innerHTML = `
     <div class="card review-controls" style="margin-bottom:14px;">
@@ -668,6 +736,8 @@ function renderStudentReview(container, student) {
       </div>
     </div>
 
+    <div id="student-pin-directory"></div>
+
     ${activeBook ? `<div id="student-reader-mount"></div>` : `<div class="card"><div class="card-body empty-state">Admin belum membuka akses buku untuk siswa.</div></div>`}
   `;
 
@@ -683,16 +753,51 @@ function renderStudentReview(container, student) {
     });
   });
 
-  if (activeBook) mountInteractiveReader(container.querySelector("#student-reader-mount"), {
+  let readerApi = null;
+  if (activeBook) {
+    readerApi = mountInteractiveReader(container.querySelector("#student-reader-mount"), {
+      studentId: student.id,
+      bookId: activeBook,
+      page: activePage,
+      mode: activeMode,
+      editable: false,
+      allowBookSwitch: true,
+      initialSelectedPinId,
+      onContextChange: ({ bookId, page }) => {
+        reviewContext.bookId = bookId;
+        reviewContext.page = page;
+      },
+    });
+  }
+
+  const dirSlot = container.querySelector("#student-pin-directory");
+  activeDirHandle = mountPinDirectory(dirSlot, {
     studentId: student.id,
-    bookId: activeBook,
-    page: activePage,
-    mode: activeMode,
-    editable: false,
-    allowBookSwitch: true,
-    onContextChange: ({ bookId, page }) => {
-      reviewContext.bookId = bookId;
-      reviewContext.page = page;
+    onlyAvailableBooks: true,
+    defaultOpen: true,
+    onJumpToPin: ({ pinId, bookId, page }) => {
+      if (!isBookAvailableToStudents(bookId)) {
+        showToast("Buku ini belum dibuka untuk siswa oleh Admin.");
+        return;
+      }
+      reviewContext = {
+        studentId: student.id,
+        bookId,
+        page,
+        mode: bookId === "book_quran" ? "tahfidz" : "tahsin",
+        selectedPinId: pinId,
+      };
+      if (readerApi?.setContext) {
+        readerApi.setContext(bookId, page, reviewContext.mode);
+        readerApi.selectPin?.(pinId);
+        container.querySelector("#student-reader-mount")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      } else {
+        renderStudentReview(container, student);
+      }
     },
+  });
+
+  ensureAllStudentAnnotationsLoaded(student.id).then((updated) => {
+    if (updated && container.isConnected) activeDirHandle?.refresh?.();
   });
 }

@@ -1,6 +1,6 @@
 // Google Apps Script connector for authenticated account and learning data.
 
-import { getState, updateState, updateStateRemote } from "./store.js";
+import { getState, hydrateStudentProgressFromSessions, updateState, updateStateQuiet, updateStateRemote } from "./store.js";
 
 export function isGasConnected() {
   return Boolean(getState().gasUrl && getState().gasUrl.trim().startsWith("https://"));
@@ -26,7 +26,9 @@ async function gasRequest(action, payload = null) {
   if (action === "saveActiveSession" || action === "clearActiveSession" || action === "liveToken") {
     options.signal = AbortSignal.timeout?.(15000);
   }
-  if (action === "archiveSession") options.signal = AbortSignal.timeout?.(90000);
+  if (action === "archiveSession" || action === "uploadAudio" || action === "uploadProof") {
+    options.signal = AbortSignal.timeout?.(90000);
+  }
   const res = await fetch(url, options);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
@@ -34,10 +36,13 @@ async function gasRequest(action, payload = null) {
   return data;
 }
 
-async function authenticatedGet(action, token) {
+async function authenticatedGet(action, token, extraParams = {}) {
   const { gasUrl } = getState();
-  const res = await fetch(`${gasUrl.trim()}?action=${action}&token=${encodeURIComponent(token)}&t=${Date.now()}`,
-    action === "getActiveSession" ? { signal: AbortSignal.timeout?.(10000) } : {});
+  const params = new URLSearchParams({ action, token, t: String(Date.now()), ...extraParams });
+  const res = await fetch(
+    `${gasUrl.trim()}?${params.toString()}`,
+    action === "getActiveSession" ? { signal: AbortSignal.timeout?.(10000) } : {}
+  );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || "Gagal memuat data akun.");
@@ -53,18 +58,88 @@ async function loadAccountData(token) {
       throw error;
     }
   }
-  const [accountData, sessionData, scheduleData, liveData, accessData] = await Promise.all([
+  const [
+    accountData,
+    sessionData,
+    scheduleData,
+    liveData,
+    accessData,
+    annotationsData,
+    tajwidData,
+    sopData,
+    templatesData,
+  ] = await Promise.all([
     authenticatedGet("getUsers", token),
     authenticatedGet("getSessions", token),
     optional("getSchedules"),
     optional("getActiveSession"),
     optional("getStudentBookAccess"),
+    optional("getStudentAnnotations"),
+    optional("getTajwidProgress"),
+    optional("getSop"),
+    optional("getTemplates"),
   ]);
   const schedules = scheduleData?.schedules || [];
   const activeSession = liveData?.record?.session || null;
   if (activeSession && liveData.record.updatedAt) activeSession.remoteUpdatedAt = liveData.record.updatedAt;
   const studentBookAccess = accessData ? (accessData.access && typeof accessData.access === "object" ? accessData.access : {}) : null;
-  return { users: accountData.users || [], sessions: sessionData.sessions || [], schedules, activeSession, studentBookAccess };
+  return {
+    users: accountData.users || [],
+    sessions: sessionData.sessions || [],
+    schedules,
+    activeSession,
+    studentBookAccess,
+    annotations: annotationsData?.annotations && typeof annotationsData.annotations === "object" ? annotationsData.annotations : null,
+    tajwidProgress: tajwidData?.tajwidProgress && typeof tajwidData.tajwidProgress === "object" ? tajwidData.tajwidProgress : null,
+    sop: sopData?.sop || null,
+    errorTemplates: Array.isArray(templatesData?.templates) && templatesData.templates.length ? templatesData.templates : null,
+  };
+}
+
+function applyAccountDataToState(state, user, token, account, preserveExisting = false) {
+  state.authToken = token;
+  state.authUserId = user.id;
+  state.currentUserId = user.id;
+  state.users = account.users.some((u) => u.id === user.id)
+    ? account.users
+    : [...account.users, user];
+
+  if (preserveExisting && Array.isArray(state.sessions) && state.sessions.length) {
+    // Keep any local session not yet present on the server (e.g. just finished & pending archive)
+    const remoteIds = new Set(account.sessions.map((s) => s.id));
+    const localOnly = state.sessions.filter((s) => s && s.id && !remoteIds.has(s.id));
+    state.sessions = [...localOnly, ...account.sessions];
+  } else {
+    state.sessions = account.sessions;
+  }
+
+  state.schedules = account.schedules;
+  state.activeSession = account.activeSession;
+  if (account.studentBookAccess) state.studentBookAccess = account.studentBookAccess;
+  if (account.sop) state.sop = account.sop;
+  if (account.errorTemplates) state.errorTemplates = account.errorTemplates;
+
+  if (account.annotations) {
+    state.annotations = preserveExisting
+      ? { ...(state.annotations || {}), ...account.annotations }
+      : account.annotations;
+  } else if (!preserveExisting) {
+    state.annotations = {};
+  } else {
+    state.annotations = state.annotations || {};
+  }
+
+  if (account.tajwidProgress) {
+    state.tajwidProgress = preserveExisting
+      ? { ...(state.tajwidProgress || {}), ...account.tajwidProgress }
+      : account.tajwidProgress;
+  } else if (!preserveExisting) {
+    state.tajwidProgress = {};
+  } else {
+    state.tajwidProgress = state.tajwidProgress || {};
+  }
+
+  hydrateStudentProgressFromSessions(state);
 }
 
 export async function loginToGas(email, password) {
@@ -80,18 +155,35 @@ export async function loginToGas(email, password) {
   try {
     const account = await loadAccountData(result.token);
     updateState((state) => {
-      state.authToken = result.token;
-      state.authUserId = result.user.id;
-      state.currentUserId = result.user.id;
+      applyAccountDataToState(state, result.user, result.token, account, false);
       state.activeRoute = result.user.role === "siswa" && account.activeSession ? "live" : "dashboard";
-      state.users = account.users.some((u) => u.id === result.user.id)
-        ? account.users : [...account.users, result.user];
-      state.sessions = account.sessions;
-      state.schedules = account.schedules;
-      state.activeSession = account.activeSession;
-      if (account.studentBookAccess) state.studentBookAccess = account.studentBookAccess;
-      state.annotations = {};
-      state.tajwidProgress = {};
+    });
+    syncBooksFromDrive().catch((err) => console.warn("Gagal memperbarui daftar buku:", err));
+  } catch (err) {
+    await fetch(gasUrl.trim(), {
+      method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "logout", token: result.token }),
+    }).catch(() => {});
+    throw err;
+  }
+  return result.user;
+}
+
+export async function loginWithGoogleToGas(idToken) {
+  const { gasUrl } = getState();
+  const response = await fetch(gasUrl.trim(), {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ action: "loginGoogle", idToken }),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const result = await response.json();
+  if (!result.ok || !result.token || !result.user) throw new Error(result.error || "Login Google gagal.");
+  try {
+    const account = await loadAccountData(result.token);
+    updateState((state) => {
+      applyAccountDataToState(state, result.user, result.token, account, false);
+      state.activeRoute = result.user.role === "siswa" && account.activeSession ? "live" : "dashboard";
     });
     syncBooksFromDrive().catch((err) => console.warn("Gagal memperbarui daftar buku:", err));
   } catch (err) {
@@ -112,15 +204,8 @@ export async function restoreGasSession() {
     const user = account.users.find((u) => u.id === getState().authUserId);
     if (!user) throw new Error("Akun sesi tidak ditemukan.");
     updateState((state) => {
-      state.users = account.users;
-      state.sessions = account.sessions;
-      state.schedules = account.schedules;
-      state.activeSession = account.activeSession;
-      if (account.studentBookAccess) state.studentBookAccess = account.studentBookAccess;
-      state.currentUserId = user.id;
-      state.annotations = state.annotations || {};
-      state.tajwidProgress = state.tajwidProgress || {};
       const prevRoute = state.activeRoute;
+      applyAccountDataToState(state, user, authToken, account, true);
       if (user.role === "siswa" && account.activeSession) {
         state.activeRoute = "live";
       } else if (user.role === "guru" && account.activeSession?.teacherId === user.id && prevRoute === "session") {
@@ -132,7 +217,7 @@ export async function restoreGasSession() {
     return true;
   } catch (err) {
     const msg = String(err?.message || err || "");
-    const isAuthError = /sesi.*(habis|tidak valid|berakhir|kedaluwarsa)|unauthorized|forbidden|invalid token|token.*(tidak|salah|kosong|expired|invalid)|belum masuk|login ulang|akun sesi tidak ditemukan/i.test(msg);
+    const isAuthError = /sesi.*(habis|tidak valid|berakhir|kedaluwarsa)|unauthorized|forbidden|invalid token|token.*(tidak|salah|kosong|expired|invalid)|AUTH_REQUIRED|AUTH_EXPIRED|AUTH_INVALID|belum masuk|login ulang|akun sesi tidak ditemukan/i.test(msg);
     if (!isAuthError && getState().currentUserId) return true;
     updateState((state) => {
       state.authToken = null;
@@ -148,10 +233,14 @@ export async function restoreGasSession() {
 }
 
 export async function logoutFromGas() {
+  try {
+    const { stopSessionRecording } = await import("./sessionAudio.js");
+    await stopSessionRecording();
+  } catch { /* ignore */ }
   const { authToken, gasUrl } = getState();
   const live = getState().activeSession;
   if (authToken && live?.teacherId === getState().currentUserId) {
-    await gasRequest("clearActiveSession", { studentId:live.studentId, sessionId:live.id }).catch(() => {});
+    await gasRequest("clearActiveSession", { studentId: live.studentId, sessionId: live.id }).catch(() => {});
   }
   if (authToken && gasUrl) {
     await fetch(gasUrl.trim(), {
@@ -185,7 +274,7 @@ async function measureLive(action, request) {
     const name = "quranic:" + action + ":" + status;
     try {
       if (performance.getEntriesByName(name, "measure").length >= 250) performance.clearMeasures(name);
-      performance.measure(name, {start, end:performance.now()});
+      performance.measure(name, { start, end: performance.now() });
     } catch { /* Older browsers may lack User Timing Level 3. */ }
   }
 }
@@ -216,7 +305,7 @@ export async function publishActiveSession(session) {
   return measureLive("write", () => gasRequest("saveActiveSession", { session }));
 }
 
-export async function clearActiveSession(studentId, sessionId) {
+export async function clearActiveSession(studentId, sessionId = "") {
   return gasRequest("clearActiveSession", { studentId, sessionId });
 }
 
@@ -257,8 +346,8 @@ export async function syncBooksFromDrive() {
 }
 
 export async function saveStudentBookAccess(bookId, available) {
-  if (!isGasConnected()) return { ok:true, local:true };
-  return gasRequest("setStudentBookAccess", { bookId, available:Boolean(available) });
+  if (!isGasConnected()) return { ok: true, local: true };
+  return gasRequest("setStudentBookAccess", { bookId, available: Boolean(available) });
 }
 
 export async function saveAnnotationToDrive(studentId, bookId, page, pageData) {
@@ -274,16 +363,97 @@ export async function saveAnnotationToDrive(studentId, bookId, page, pageData) {
 export async function fetchAnnotationFromDrive(studentId, bookId, page) {
   const { gasUrl, authToken } = getState();
   if (!isGasConnected() || !authToken) return null;
-  const query = new URLSearchParams({ action:"getAnnotation", studentId, bookId, page:String(page), token:authToken });
+  const query = new URLSearchParams({ action: "getAnnotation", studentId, bookId, page: String(page), token: authToken });
   const response = await fetch(`${gasUrl.trim()}?${query}`);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const result = await response.json();
   if (!result.ok) throw new Error(result.error || "Gagal memuat anotasi.");
-  return result.data || { strokes:[], pins:[] };
+  return result.data || { strokes: [], pins: [] };
+}
+
+export async function fetchStudentAnnotationsFromDrive(studentId) {
+  const { authToken } = getState();
+  if (!isGasConnected() || !authToken) return null;
+  const params = studentId ? { studentId } : {};
+  return authenticatedGet("getStudentAnnotations", authToken, params);
+}
+
+const loadedAllAnnotations = new Set();
+export async function ensureAllStudentAnnotationsLoaded(studentId, force = false) {
+  if (!studentId || !isGasConnected() || !getState().authToken) return false;
+  if (!force && loadedAllAnnotations.has(studentId)) return true;
+  loadedAllAnnotations.add(studentId);
+  try {
+    const res = await fetchStudentAnnotationsFromDrive(studentId);
+    if (res?.ok && res.annotations && typeof res.annotations === "object") {
+      updateStateQuiet((st) => {
+        st.annotations = { ...(st.annotations || {}), ...res.annotations };
+      });
+      return true;
+    }
+  } catch (err) {
+    const msg = String(err?.message || err || "");
+    if (!/tidak dikenal/i.test(msg)) {
+      loadedAllAnnotations.delete(studentId);
+      console.warn("Gagal memuat seluruh anotasi siswa:", msg);
+      return false;
+    }
+    // Fallback for older GAS deployments: fetch pages referenced in sessions
+    const sessions = (getState().sessions || []).filter((s) => s.studentId === studentId);
+    const pages = new Map();
+    sessions.forEach((s) => {
+      ["tahsin", "tahfidz"].forEach((k) => {
+        const m = s.modules?.[k];
+        if (!m?.bookId) return;
+        const start = Math.max(1, Number(m.page) || 1);
+        const end = Math.max(start, Math.min(start + 4, Number(m.endPage || start) || start));
+        for (let pg = start; pg <= end; pg++) {
+          pages.set(`${m.bookId}::${pg}`, { bookId: m.bookId, page: pg });
+        }
+      });
+    });
+    const entries = [...pages.values()].slice(0, 20);
+    await Promise.allSettled(
+      entries.map(async ({ bookId, page }) => {
+        const data = await fetchAnnotationFromDrive(studentId, bookId, page);
+        if (data) {
+          updateStateQuiet((st) => {
+            st.annotations = st.annotations || {};
+            st.annotations[`${studentId}::${bookId}::${page}`] = data;
+          });
+        }
+      })
+    );
+    return true;
+  }
+  return false;
+}
+
+export async function fetchTajwidProgressFromDrive(studentId) {
+  const { authToken } = getState();
+  if (!isGasConnected() || !authToken) return null;
+  const params = studentId ? { studentId } : {};
+  return authenticatedGet("getTajwidProgress", authToken, params);
+}
+
+export async function listSessionAudioFromDrive(studentId, sessionId) {
+  const { authToken } = getState();
+  if (!isGasConnected() || !authToken || !studentId || !sessionId) return null;
+  return authenticatedGet("listSessionAudio", authToken, { studentId, sessionId });
+}
+
+export async function fetchMediaFromDrive(studentId, fileId) {
+  const { authToken } = getState();
+  if (!isGasConnected() || !authToken || !studentId || !fileId) return null;
+  return authenticatedGet("getMedia", authToken, { studentId, fileId });
 }
 
 export function archiveSession(session, archiveId) {
   return gasRequest("archiveSession", { session, archiveId });
+}
+
+export async function deleteSessionFromDrive(sessionId) {
+  return gasRequest("deleteSession", { sessionId });
 }
 
 export async function uploadAudioToDrive(studentId, fileName, audioDataUrl) {
@@ -306,6 +476,11 @@ export async function uploadProofImageToDrive(studentId, fileName, imageDataUrl)
   }
 }
 
+export async function saveSopToDrive(sop) {
+  if (!isGasConnected()) return { ok: true, local: true };
+  return gasRequest("saveSop", { sop });
+}
+
 export async function saveTemplateToDrive(templateObj) {
   if (!isGasConnected()) return { ok: true, local: true };
   try {
@@ -314,6 +489,11 @@ export async function saveTemplateToDrive(templateObj) {
     console.warn("Background GAS template sync failed:", err);
     return { ok: false, error: err.message };
   }
+}
+
+export async function deleteTemplateFromDrive(templateId) {
+  if (!isGasConnected()) return { ok: true, local: true };
+  return gasRequest("deleteTemplate", { templateId });
 }
 
 export async function saveScheduleToDrive(schedule) {
@@ -350,5 +530,5 @@ export async function fetchPdfBase64FromDrive(driveFileId) {
 }
 
 export function requestLiveToken(session) {
-  return gasRequest("liveToken", {sessionId:session.id, studentId:session.studentId});
+  return gasRequest("liveToken", { sessionId: session.id, studentId: session.studentId });
 }

@@ -37,12 +37,14 @@ import {
   updateStateRemote,
 } from "../store.js";
 import { stageArchive, flushArchives } from "../archives.js";
-import { saveAnnotationToDrive, uploadAudioToDrive } from "../api.js";
+import { ensureAllStudentAnnotationsLoaded, saveAnnotationToDrive, uploadAudioToDrive } from "../api.js";
 import {
+  flushPendingAudioUploads,
   formatAudioTime,
   getRecordingStatus,
   getSessionPlayableDataUrl,
   mountSessionAudioPlayer,
+  resolveMediaDataUrl,
   startSessionRecording,
   stopSessionRecording,
   subscribeRecordingStatus,
@@ -68,7 +70,7 @@ import {
   isIqroBook,
   isUmmiBook,
 } from "../bookCalibration.js";
-import { mountInteractiveReader } from "../reader.js?v=20261231f";
+import { mountInteractiveReader } from "../reader.js?v=20270102a";
 import {
   categoryMeta,
   esc,
@@ -161,6 +163,30 @@ export function renderTeacherView(container, route) {
     return;
   }
   renderTeacherDashboard(container, me);
+}
+
+async function uploadSegmentAndTrack(sessionId, studentId, seg) {
+  if (!seg?.dataUrl) return null;
+  const res = await uploadAudioToDrive(studentId, `${sessionId}_seg${seg.index}.${seg.ext}`, seg.dataUrl);
+  if (res?.ok && res.fileId) {
+    updateStateQuiet((st) => {
+      if (st.activeSession?.id !== sessionId) return;
+      if (!Array.isArray(st.activeSession.audioSegments)) st.activeSession.audioSegments = [];
+      const entry = {
+        index: seg.index,
+        fileId: res.fileId,
+        startOffsetMs: seg.startOffsetMs || 0,
+        durationMs: seg.durationMs || 0,
+        mimeType: seg.mimeType || "audio/webm",
+        ext: seg.ext || "webm",
+        sizeKb: seg.sizeKb || 0,
+      };
+      const i = st.activeSession.audioSegments.findIndex((x) => x.index === seg.index);
+      if (i >= 0) st.activeSession.audioSegments[i] = entry;
+      else st.activeSession.audioSegments.push(entry);
+    });
+  }
+  return res;
 }
 
 function startSessionForStudent(teacher, student) {
@@ -293,6 +319,7 @@ function startSessionForStudent(teacher, student) {
       teacherNote: "",
       nextTarget: "",
       fullRecitationAudioUrl: null,
+      audioSegments: [],
       summaryAudioUrl: null,
       proofImageUrl: null,
     };
@@ -302,11 +329,7 @@ function startSessionForStudent(teacher, student) {
   startSessionRecording({
     sessionId: newSessionId,
     studentId: student.id,
-    onSegmentSaved: (seg) => {
-      if (seg.dataUrl) {
-        uploadAudioToDrive(student.id, `${newSessionId}_seg${seg.index}.${seg.ext}`, seg.dataUrl);
-      }
-    },
+    onSegmentSaved: (seg) => uploadSegmentAndTrack(newSessionId, student.id, seg),
   })
     .then(() => {
       showToast(`Sesi bersama ${student.name} dimulai & rekaman otomatis berjalan.`);
@@ -600,6 +623,7 @@ function renderGuidedSessionWorkspace(container, teacher) {
 
   container.querySelector("#btn-cancel-session")?.addEventListener("click", () => {
     if (!confirm("Batalkan sesi ini? Draf evaluasi dan penilaian lisan tidak akan diterbitkan.")) return;
+    stopSessionRecording().catch(() => {});
     updateState((st) => {
       st.activeSession = null;
       st.activeRoute = "dashboard";
@@ -1532,17 +1556,30 @@ function renderStep4Learning(container, active, setStep) {
   let unsubRec = null;
   let recTick = null;
   if (recSlot) {
+    let renderedRecState = null;
+    const updateRecText = () => {
+      const st = getRecordingStatus();
+      const elTime = recSlot.querySelector("#rec-elapsed-text");
+      const elSeg = recSlot.querySelector("#rec-seg-count");
+      if (elTime) elTime.textContent = formatAudioTime(st.elapsedMs);
+      if (elSeg) elSeg.textContent = String(st.segmentCount);
+    };
     const renderRecBar = () => {
       const st = getRecordingStatus();
       const isThisRec = st.recording && st.sessionId === active.id;
+      if (renderedRecState === isThisRec) {
+        updateRecText();
+        return;
+      }
+      renderedRecState = isThisRec;
       recSlot.innerHTML = `
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface-subtle);">
           <div style="font-size:12.5px;">
             <strong>🎙️ Rekaman Sesi Utuh (Opus 24kbps • Anti-Hilang)</strong>
             <div style="color:var(--text-muted); font-size:11.5px;">
               ${isThisRec
-                ? `<span style="color:#dc2626; font-weight:700;">● Merekam ${formatAudioTime(st.elapsedMs)}</span> • ${st.segmentCount} segmen tersimpan lokal (pin otomatis tersinkron)`
-                : `Rekam dari awal hingga 45+ menit (tersimpan otomatis tiap 5 menit & sinkron dengan pin)`}
+                ? `<span style="color:#dc2626; font-weight:700;">● Merekam <span id="rec-elapsed-text">${formatAudioTime(st.elapsedMs)}</span></span> • <span id="rec-seg-count">${st.segmentCount}</span> segmen tersimpan lokal (pin otomatis tersinkron)`
+                : `Rekam dari awal hingga 45+ menit (tersimpan otomatis tiap 5 menit &amp; sinkron dengan pin)`}
             </div>
           </div>
           <button type="button" class="btn ${isThisRec ? "btn-danger" : "btn-primary"} btn-sm" id="btn-toggle-session-rec">
@@ -1559,11 +1596,7 @@ function renderStep4Learning(container, active, setStep) {
             await startSessionRecording({
               sessionId: active.id,
               studentId: active.studentId,
-              onSegmentSaved: (seg) => {
-                if (seg.dataUrl) {
-                  uploadAudioToDrive(active.studentId, `${active.id}_seg${seg.index}.${seg.ext}`, seg.dataUrl);
-                }
-              },
+              onSegmentSaved: (seg) => uploadSegmentAndTrack(active.id, active.studentId, seg),
             });
             showToast("Rekaman sesi dimulai — setiap pin otomatis tersinkron ke audio.");
           }
@@ -1577,7 +1610,7 @@ function renderStep4Learning(container, active, setStep) {
     unsubRec = subscribeRecordingStatus(renderRecBar);
     recTick = setInterval(() => {
       const st = getRecordingStatus();
-      if (st.recording && st.sessionId === active.id) renderRecBar();
+      if (st.recording && st.sessionId === active.id) updateRecText();
     }, 1000);
   }
   stepCleanupFn = () => {
@@ -2112,7 +2145,6 @@ function renderStep5Evaluation(container, active, setStep) {
             }
           </div>
 
-          <div id="eval-full-rec-slot" style="margin-bottom:14px;"></div>
           <div id="eval-voice-slot" style="margin-bottom:20px;"></div>
 
           <div class="row-between">
@@ -2126,7 +2158,20 @@ function renderStep5Evaluation(container, active, setStep) {
     </div>
   `;
 
-  // Bind inline pin detail note & voice recorder inside Evaluation step!
+  // Bind inline pin detail note (debounced Drive sync) & voice recorder inside Evaluation step!
+  const pinSaveTimers = new Map();
+  const pendingPinSnaps = new Map();
+  const flushPendingPinSaves = () => {
+    for (const [pinId, timerId] of pinSaveTimers.entries()) {
+      clearTimeout(timerId);
+      pinSaveTimers.delete(pinId);
+    }
+    for (const [pinId, meta] of pendingPinSnaps.entries()) {
+      pendingPinSnaps.delete(pinId);
+      saveAnnotationToDrive(active.studentId, meta.bookId, meta.page, meta.snap);
+    }
+  };
+
   container.querySelectorAll("[data-eval-pin-note]").forEach((inp) => {
     inp.addEventListener("input", () => {
       const pinId = inp.dataset.evalPinNote;
@@ -2141,17 +2186,34 @@ function renderStep5Evaluation(container, active, setStep) {
           snap = st.annotations[key];
         }
       });
-      if (snap) saveAnnotationToDrive(active.studentId, bId, pg, snap);
+      if (snap) {
+        pendingPinSnaps.set(pinId, { bookId: bId, page: pg, snap });
+        const prev = pinSaveTimers.get(pinId);
+        if (prev) clearTimeout(prev);
+        pinSaveTimers.set(
+          pinId,
+          setTimeout(() => {
+            pinSaveTimers.delete(pinId);
+            const curMeta = pendingPinSnaps.get(pinId);
+            if (!curMeta) return;
+            pendingPinSnaps.delete(pinId);
+            saveAnnotationToDrive(active.studentId, curMeta.bookId, curMeta.page, curMeta.snap);
+          }, 600)
+        );
+      }
     });
   });
 
-  container.querySelectorAll("[data-eval-pin-voice]").forEach((slot) => {
+  container.querySelectorAll("[data-eval-pin-voice]").forEach(async (slot) => {
     const pinId = slot.dataset.evalPinVoice;
     const bId = slot.dataset.pinBook;
     const pg = Number(slot.dataset.pinPage);
     const pinObj = sessionPins.find((x) => x.id === pinId);
+    const initialPinUrl = pinObj?.audioDataUrl
+      || (pinObj?.audioFileId ? await resolveMediaDataUrl(active.studentId, pinObj.audioFileId, null) : null);
+    if (!slot.isConnected) return;
     mountVoiceRecorder(slot, {
-      initialUrl: pinObj?.audioDataUrl || null,
+      initialUrl: initialPinUrl,
       label: "Rekam Contoh Bacaan untuk Pin Ini (Opsional)",
       onChange: (url) => {
         const key = getAnnotationKey(active.studentId, bId, pg);
@@ -2160,11 +2222,26 @@ function renderStep5Evaluation(container, active, setStep) {
           const target = st.annotations[key]?.pins?.find((x) => x.id === pinId);
           if (target) {
             target.audioDataUrl = url;
+            if (!url) target.audioFileId = "";
             snap = st.annotations[key];
           }
         });
         if (snap) saveAnnotationToDrive(active.studentId, bId, pg, snap);
-        if (url) uploadAudioToDrive(active.studentId, `${pinId}.wav`, url);
+        if (url && url.startsWith("data:")) {
+          uploadAudioToDrive(active.studentId, `${pinId}.wav`, url).then((res) => {
+            if (res?.ok && res.fileId) {
+              let updatedSnap = null;
+              updateStateQuiet((st) => {
+                const target = st.annotations[key]?.pins?.find((x) => x.id === pinId);
+                if (target) {
+                  target.audioFileId = res.fileId;
+                  updatedSnap = st.annotations[key];
+                }
+              });
+              if (updatedSnap) saveAnnotationToDrive(active.studentId, bId, pg, updatedSnap);
+            }
+          }).catch((err) => console.warn("Gagal mengunggah suara pin:", err?.message || err));
+        }
       },
     });
   });
@@ -2177,16 +2254,21 @@ function renderStep5Evaluation(container, active, setStep) {
       if (recSt.recording && recSt.sessionId === active.id) {
         await stopSessionRecording();
       }
-      const playableUrl = await getSessionPlayableDataUrl(active.id);
-      if (playableUrl) {
-        updateStateQuiet((st) => {
-          if (st.activeSession && st.activeSession.id === active.id) {
-            st.activeSession.fullRecitationAudioUrl = playableUrl;
-          }
-        });
-      }
+      const manifest = await flushPendingAudioUploads(active.id);
+      const playableUrl = manifest.length ? null : await getSessionPlayableDataUrl(active.id);
+      updateStateQuiet((st) => {
+        if (!st.activeSession || st.activeSession.id !== active.id) return;
+        if (manifest.length) {
+          st.activeSession.audioSegments = manifest;
+        } else if (playableUrl) {
+          st.activeSession.fullRecitationAudioUrl = playableUrl;
+        }
+      });
+      if (!evalPlayerSlot.isConnected) return;
       evalSessionPlayer = await mountSessionAudioPlayer(evalPlayerSlot, {
         sessionId: active.id,
+        studentId: active.studentId,
+        sessionObj: getState().activeSession || active,
         pins: sessionPins,
         fallbackUrl: playableUrl || active.fullRecitationAudioUrl || null,
       });
@@ -2198,17 +2280,6 @@ function renderStep5Evaluation(container, active, setStep) {
     })();
   }
 
-  mountVoiceRecorder(container.querySelector("#eval-full-rec-slot"), {
-    initialUrl: active.fullRecitationAudioUrl || null,
-    sampleRate: 8000,
-    label: "Rekaman Full Setoran / Hafalan Sesi (Opsional — 8kHz Ringan)",
-    onChange: (url) => {
-      updateStateQuiet((st) => {
-        if (st.activeSession) st.activeSession.fullRecitationAudioUrl = url;
-      });
-    },
-  });
-
   mountVoiceRecorder(container.querySelector("#eval-voice-slot"), {
     initialUrl: active.summaryAudioUrl,
     label: "Voice Note Ringkasan / Apresiasi Suara Sesi (Opsional)",
@@ -2218,6 +2289,12 @@ function renderStep5Evaluation(container, active, setStep) {
       });
     },
   });
+
+  stepCleanupFn = () => {
+    flushPendingPinSaves();
+    evalSessionPlayer?.destroy?.();
+    evalSessionPlayer = null;
+  };
 
   const saveFields = (quiet = false) => {
     const tGrade = container.querySelector("#eval-tahsin-grade")?.value;
@@ -2290,10 +2367,12 @@ function renderStep5Evaluation(container, active, setStep) {
   });
 
   container.querySelector("#btn-step5-prev")?.addEventListener("click", () => {
+    flushPendingPinSaves();
     saveFields(true);
     setStep(previousTeachingStep(active));
   });
   container.querySelector("#btn-step5-next")?.addEventListener("click", () => {
+    flushPendingPinSaves();
     saveFields(true);
     setStep(8);
   });
@@ -2365,9 +2444,31 @@ function renderStep6Closing(container, active, setStep) {
 
   container.querySelector("#btn-step6-prev")?.addEventListener("click", () => setStep(7));
   container.querySelector("#btn-stop-session")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true;
+
+    const s0 = getState();
+    const cur0 = s0.activeSession;
+    if (!cur0) {
+      button.disabled = false;
+      return;
+    }
+
+    if (getRecordingStatus().recording && getRecordingStatus().sessionId === cur0.id) {
+      try { await stopSessionRecording(); } catch { /* ignore */ }
+    }
+    const manifest = await flushPendingAudioUploads(cur0.id).catch(() => []);
     const s = getState();
     const cur = s.activeSession;
-    if (!cur) return;
+    if (!cur || cur.id !== cur0.id) return;
+
+    const mergedSegments = manifest.length
+      ? manifest
+      : (Array.isArray(cur.audioSegments) ? cur.audioSegments : []);
+    const fallbackSingleAudio = mergedSegments.length
+      ? null
+      : (cur.fullRecitationAudioUrl || (await getSessionPlayableDataUrl(cur.id).catch(() => null)));
 
     const studentObj = getUserById(cur.studentId);
     const endedAt = new Date().toISOString();
@@ -2462,13 +2563,12 @@ function renderStep6Closing(container, active, setStep) {
         nextT && `Tahsin: ${nextT.text}`,
         nextH && `Tahfidz: ${nextH.text}`,
       ].filter(Boolean).join(" | "),
-      fullRecitationAudioUrl: cur.fullRecitationAudioUrl || null,
+      audioSegments: mergedSegments,
+      fullRecitationAudioUrl: fallbackSingleAudio,
       summaryAudioUrl: cur.summaryAudioUrl || null,
       proofImageUrl: cur.proofImageUrl || null,
     };
 
-    const button = event.currentTarget;
-    button.disabled = true;
     try {
       await stageArchive(completedSession);
     } catch {
@@ -2521,31 +2621,51 @@ function renderStep6Closing(container, active, setStep) {
   });
 }
 
-function openPostSessionDetailModal(sessionId) {
-  const s = getState();
-  const sess = s.sessions.find((x) => x.id === sessionId);
+async function openPostSessionDetailModal(sessionId) {
+  const s0 = getState();
+  const sess = s0.sessions.find((x) => x.id === sessionId);
   if (!sess) return;
   const student = getUserById(sess.studentId);
+
+  await ensureAllStudentAnnotationsLoaded(sess.studentId).catch(() => {});
   const sessionPins = getStudentAllPins(sess.studentId).filter((p) => p.sessionId === sess.id);
 
-  let summaryAudio = sess.summaryAudioUrl || null;
-  let proofImage = sess.proofImageUrl || null;
+  let summaryAudio = await resolveMediaDataUrl(sess.studentId, sess.summaryAudioFileId, sess.summaryAudioUrl);
+  let proofImage = await resolveMediaDataUrl(sess.studentId, sess.proofImageFileId, sess.proofImageUrl);
+  let summaryAudioChanged = false;
+  let proofImageChanged = false;
   const pinNotesDraft = {};
   const pinAudiosDraft = {};
-  sessionPins.forEach((p) => {
+  const pinAudioChanged = new Set();
+  for (const p of sessionPins) {
     pinNotesDraft[p.id] = p.note || "";
-    pinAudiosDraft[p.id] = p.audioDataUrl || null;
-  });
+    pinAudiosDraft[p.id] = p.audioDataUrl
+      || (p.audioFileId ? await resolveMediaDataUrl(sess.studentId, p.audioFileId, null) : null);
+  }
 
   const cleanups = [];
+  let tornDown = false;
+  let closeFn = null;
+  const teardown = (shouldClose = false) => {
+    if (!tornDown) {
+      tornDown = true;
+      cleanups.forEach((fn) => {
+        try { fn && fn(); } catch { /* ignore */ }
+      });
+    }
+    if (shouldClose && closeFn) closeFn();
+  };
 
-  openModal({
+  closeFn = openModal({
     title: `${icon("pen")} Lengkapi Detail Komentar &amp; Rekaman — ${esc(student?.name || "")}`,
     wide: true,
+    onClose: () => teardown(false),
     bodyHtml: `
       <div style="font-size:12.5px; color:var(--text-secondary); background:var(--surface-mint); border:1px solid #cce7de; padding:10px 12px; border-radius:10px; margin-bottom:14px;">
         <strong>Sesi ${formatDateId(sess.startedAt)} (${esc(sess.meetingChannel || "Zoom")})</strong> — Anda dapat melengkapi detail komentar per pin, rekaman suara, catatan orang tua, atau apresiasi dengan santai setelah sesi berakhir. Perubahan otomatis tampil di dashboard Siswa &amp; Wali.
       </div>
+
+      <div id="post-sess-player-slot" style="margin-bottom:14px;"></div>
 
       <div class="form-group">
         <label class="form-label">1. Detail Komentar &amp; Rekaman Suara per Pin (${sessionPins.length} Pin)</label>
@@ -2559,16 +2679,24 @@ function openPostSessionDetailModal(sessionId) {
                      const bk = getBookById(p.bookId);
                      return `
                        <div style="border:1px solid var(--border); border-radius:11px; padding:12px; background:var(--surface-subtle);">
-                         <div class="row" style="gap:6px; margin-bottom:8px;">
-                           <span class="badge badge-neutral" style="font-weight:800;">Pin #${idx + 1}</span>
-                           <span style="font-size:12px; color:var(--text-secondary);">${esc(bk.title)} • Hal. ${p.page}</span>
-                           ${errs
-                             .map((e) => {
-                               const cm = categoryMeta(e.category);
-                               return `<span class="badge ${cm.badgeClass}">${esc(e.templateLabel)}</span>`;
-                             })
-                             .join("")}
+                         <div class="row-between" style="gap:6px; margin-bottom:8px; flex-wrap:wrap;">
+                           <div class="row" style="gap:6px; flex-wrap:wrap;">
+                             <span class="badge badge-neutral" style="font-weight:800;">Pin #${idx + 1}</span>
+                             <span style="font-size:12px; color:var(--text-secondary);">${esc(bk.title)} • Hal. ${p.page}</span>
+                             ${errs
+                               .map((e) => {
+                                 const cm = categoryMeta(e.category);
+                                 return `<span class="badge ${cm.badgeClass}">${esc(e.templateLabel)}</span>`;
+                               })
+                               .join("")}
+                           </div>
+                           ${typeof p.audioOffsetMs === "number"
+                             ? `<button type="button" class="btn btn-primary btn-sm" data-post-seek-ms="${p.audioOffsetMs}">▶ Dengarkan (${formatAudioTime(p.audioOffsetMs)})</button>`
+                             : ""}
                          </div>
+                         ${p.snapshotDataUrl
+                           ? `<img src="${p.snapshotDataUrl}" alt="Cuplikan ayat/huruf pin #${idx + 1}" style="max-width:260px; width:100%; border-radius:8px; border:1px solid var(--border); margin-bottom:8px; display:block;" />`
+                           : ""}
                          <div class="form-group" style="margin-bottom:8px;">
                            <textarea class="textarea" rows="2" data-post-pin-note="${esc(p.id)}" placeholder="Lengkapi detail komentar perbaikan untuk siswa...">${esc(p.note || "")}</textarea>
                          </div>
@@ -2603,7 +2731,34 @@ function openPostSessionDetailModal(sessionId) {
       <button type="button" class="btn btn-secondary" id="post-sess-cancel">Tutup</button>
       <button type="button" class="btn btn-primary" id="post-sess-save">${icon("check")} Simpan Perubahan</button>
     `,
-    onMount: (root, close) => {
+    onMount: (root) => {
+      const playerSlot = root.querySelector("#post-sess-player-slot");
+      let postPlayer = null;
+      if (playerSlot) {
+        mountSessionAudioPlayer(playerSlot, {
+          sessionId: sess.id,
+          studentId: sess.studentId,
+          sessionObj: sess,
+          pins: sessionPins,
+          fallbackUrl: sess.fullRecitationAudioUrl || null,
+        }).then((p) => {
+          if (tornDown) {
+            p?.destroy?.();
+            return;
+          }
+          postPlayer = p;
+          if (p) cleanups.push(() => p.destroy?.());
+        }).catch(() => {});
+      }
+
+      root.querySelectorAll("[data-post-seek-ms]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ms = Number(btn.dataset.postSeekMs);
+          if (postPlayer) postPlayer.seekToMs(ms, 3000);
+          else showToast("Rekaman sesi sedang dimuat atau belum tersedia.", "error");
+        });
+      });
+
       root.querySelectorAll("[data-post-pin-note]").forEach((ta) => {
         ta.addEventListener("input", () => {
           pinNotesDraft[ta.dataset.postPinNote] = ta.value;
@@ -2617,6 +2772,7 @@ function openPostSessionDetailModal(sessionId) {
           label: "Rekaman Contoh Bacaan Pin (Opsional)",
           onChange: (url) => {
             pinAudiosDraft[pinId] = url;
+            pinAudioChanged.add(pinId);
           },
         });
         cleanups.push(stopFn);
@@ -2628,6 +2784,7 @@ function openPostSessionDetailModal(sessionId) {
           label: "Voice Note Ringkasan Sesi (Opsional)",
           onChange: (url) => {
             summaryAudio = url;
+            summaryAudioChanged = true;
           },
         })
       );
@@ -2639,16 +2796,12 @@ function openPostSessionDetailModal(sessionId) {
           label: "Bukti Screenshot Video Call / Dokumentasi Sesi",
           onChange: (url) => {
             proofImage = url;
+            proofImageChanged = true;
           },
         })
       );
 
-      const teardown = () => {
-        cleanups.forEach((fn) => fn && fn());
-        close();
-      };
-
-      root.querySelector("#post-sess-cancel")?.addEventListener("click", teardown);
+      root.querySelector("#post-sess-cancel")?.addEventListener("click", () => teardown(true));
       root.querySelector("#post-sess-save")?.addEventListener("click", async (event) => {
         const newAppreciation = root.querySelector("#post-sess-appreciation")?.value.trim() || "";
         const newNote = root.querySelector("#post-sess-note")?.value.trim() || "";
@@ -2657,8 +2810,15 @@ function openPostSessionDetailModal(sessionId) {
         const button = event.currentTarget;
         button.disabled = true;
         try {
-          await stageArchive({...sess, appreciation:newAppreciation, teacherNote:newNote,
-            nextTarget:newTarget, summaryAudioUrl:summaryAudio, proofImageUrl:proofImage});
+          await stageArchive({
+            ...sess,
+            appreciation: newAppreciation,
+            teacherNote: newNote,
+            nextTarget: newTarget,
+            fullRecitationAudioUrl: null,
+            summaryAudioUrl: summaryAudioChanged ? summaryAudio : null,
+            proofImageUrl: proofImageChanged ? proofImage : null,
+          });
         } catch {
           button.disabled = false;
           showToast("Gagal menyimpan perubahan lokal. Periksa akun dan ruang penyimpanan.");
@@ -2671,10 +2831,28 @@ function openPostSessionDetailModal(sessionId) {
             const target = st.annotations[key]?.pins?.find((x) => x.id === p.id);
             if (target) {
               target.note = (pinNotesDraft[p.id] || "").trim();
-              target.audioDataUrl = pinAudiosDraft[p.id] || null;
+              if (pinAudioChanged.has(p.id)) {
+                target.audioDataUrl = pinAudiosDraft[p.id] || null;
+                if (!target.audioDataUrl) target.audioFileId = "";
+              }
               saveAnnotationToDrive(sess.studentId, p.bookId, p.page, st.annotations[key]);
-              if (target.audioDataUrl) {
-                uploadAudioToDrive(sess.studentId, `${p.id}.wav`, target.audioDataUrl);
+              if (pinAudioChanged.has(p.id) && target.audioDataUrl && target.audioDataUrl.startsWith("data:")) {
+                const savedBookId = p.bookId;
+                const savedPage = p.page;
+                const savedPinId = p.id;
+                uploadAudioToDrive(sess.studentId, `${savedPinId}.wav`, target.audioDataUrl).then((res) => {
+                  if (res?.ok && res.fileId) {
+                    let updatedSnap = null;
+                    updateStateQuiet((st2) => {
+                      const t2 = st2.annotations[key]?.pins?.find((x) => x.id === savedPinId);
+                      if (t2) {
+                        t2.audioFileId = res.fileId;
+                        updatedSnap = st2.annotations[key];
+                      }
+                    });
+                    if (updatedSnap) saveAnnotationToDrive(sess.studentId, savedBookId, savedPage, updatedSnap);
+                  }
+                }).catch((err) => console.warn("Gagal mengunggah suara pin:", err?.message || err));
               }
             }
           });
@@ -2684,13 +2862,12 @@ function openPostSessionDetailModal(sessionId) {
             targetSess.appreciation = newAppreciation;
             targetSess.teacherNote = newNote;
             targetSess.nextTarget = newTarget;
-            targetSess.summaryAudioUrl = summaryAudio;
-            targetSess.proofImageUrl = proofImage;
-
+            if (summaryAudioChanged) targetSess.summaryAudioUrl = summaryAudio;
+            if (proofImageChanged) targetSess.proofImageUrl = proofImage;
           }
         });
 
-        teardown();
+        teardown(true);
         showToast("Perubahan laporan tersimpan di perangkat.");
         void flushArchives();
       });
@@ -2767,7 +2944,7 @@ function renderTeacherHistory(container, teacher) {
                           <td style="text-align:right;">
                             <div class="row" style="justify-content:flex-end; gap:6px;">
                               ${
-                                sess.proofImageUrl
+                                sess.proofImageUrl || sess.proofImageFileId
                                   ? `<button type="button" class="btn btn-soft btn-sm" data-view-proof="${esc(sess.id)}" title="Lihat bukti screenshot video call">
                                        ${icon("image")} Bukti
                                      </button>`
@@ -2793,14 +2970,18 @@ function renderTeacherHistory(container, teacher) {
   });
 
   container.querySelectorAll("[data-view-proof]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       const target = sessions.find((x) => x.id === btn.dataset.viewProof);
-      if (target && target.proofImageUrl) {
+      if (!target) return;
+      const url = await resolveMediaDataUrl(target.studentId, target.proofImageFileId, target.proofImageUrl);
+      if (url) {
         const stu = getUserById(target.studentId);
         openImageLightbox(
-          target.proofImageUrl,
+          url,
           `Bukti Video Call — ${stu?.name || ""} (${formatDateId(target.startedAt)})`
         );
+      } else {
+        showToast("Bukti screenshot belum tersedia di perangkat/server ini.", "error");
       }
     });
   });

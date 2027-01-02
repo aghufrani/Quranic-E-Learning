@@ -44,11 +44,11 @@ audio {min-width:0}
 .reader-paper .word-shade.opaque {border:none;box-shadow:0 0 0 .4px #f0ede3}
 .reader-paper .word-shade.teacher-peek {border:1px solid #ad710599;background:#f1c65655}
 .reader-paper .interaction-layer {touch-action:auto}
-.reader-paper :is(.mode-pen,.mode-highlighter,.mode-blur,.mode-eraser,.draggable-pin) {touch-action:none}
+.reader-paper :is(.mode-pointer,.mode-pen,.mode-highlighter,.mode-blur,.mode-eraser,.draggable-pin) {touch-action:none}
 .mode-pan {cursor:grab}
 .mode-pan:active {cursor:grabbing}
-:is(.mode-dot,.mode-word,.mode-ayah,.mode-eraser,.mode-blur) {cursor:crosshair}
-:is(.mode-pen,.mode-dot,.mode-highlighter,.mode-word,.mode-ayah,.mode-eraser,.mode-blur) .draggable-pin {pointer-events:none;opacity:.55}
+:is(.mode-pointer,.mode-dot,.mode-word,.mode-ayah,.mode-eraser,.mode-blur) {cursor:crosshair}
+:is(.mode-pointer,.mode-pen,.mode-dot,.mode-highlighter,.mode-word,.mode-ayah,.mode-eraser,.mode-blur) .draggable-pin {pointer-events:none;opacity:.55}
 .reader-paper .annotation-pin {rotate:calc(-1 * var(--angle));transform-origin:0 0;transition:none}
 .reader-paper .draggable-pin.dragging {opacity:.8}
 .reader-dock {position:absolute;left:50%;bottom:9px;transform:translateX(-50%);z-index:25;width:max-content;max-width:calc(100% - 10px);color:white;display:grid;justify-items:center;gap:6px}
@@ -310,3 +310,24 @@ body:has(.reader-full) .toast-container {bottom:auto;top:calc(54px + env(safe-ar
   .reader-full .reader-tip {font-size:11px;line-height:1.3;padding:3px}
   .reader-full .ink-tools,.reader-full .mask-actions {gap:3px}
 }
+
+.reader-bar {flex-wrap:wrap}
+.reader-surah-nav {display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;max-width:100%}
+.reader-surah-nav select {min-width:0;max-width:145px}
+.reader-surah-nav input {width:46px !important;min-width:0;height:30px;padding:2px 4px}
+.student-fullscreen-fab {position:fixed;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));z-index:60;opacity:.9;box-shadow:0 4px 14px rgba(16,47,43,.18)}
+.student-fullscreen-fab[hidden] {display:none !important}
+.student-follow-book-only {min-height:100dvh;display:flex;flex-direction:column}
+.toast.toast-error {background:#451212;border:1px solid #ef4444}
+.toast.toast-error svg {color:#f87171}
+@media screen and (max-width:860px) {
+  .phone-nav {overflow-x:auto;max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .phone-nav::-webkit-scrollbar {display:none}
+  .phone-nav button {flex:1 0 auto;min-width:56px;padding-inline:6px;white-space:nowrap}
+}
+@media screen and (max-width:600px) {
+  .reader-surah-nav {width:100%;justify-content:center;padding-top:2px;border-top:1px solid var(--border)}
+  .reader-surah-nav select {flex:1 1 auto;max-width:none}
+  .reader-surah-nav #reader-bar-go-ayah {flex:0 0 auto;min-width:44px}
+}
+

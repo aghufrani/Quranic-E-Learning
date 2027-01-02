@@ -1,5 +1,5 @@
 // Parent / Wali Dashboard (Lightweight Post-Session Sync — NO Live Streaming Overhead)
-// Multi-Child Switcher, Multi-Error Analytics, Appreciation & System Advice, Annotated PDF Viewer, Printable Reports.
+// Multi-Child Switcher, Multi-Error Analytics, Appreciation & System Advice, Annotated PDF Viewer, Pin Directory, Printable Reports.
 import { icon } from "../icons.js";
 import {
   formatDateId,
@@ -16,24 +16,38 @@ import {
   summarizePinErrors,
   updateState,
 } from "../store.js";
-import { mountInteractiveReader } from "../reader.js?v=20261231f";
+import { ensureAllStudentAnnotationsLoaded } from "../api.js";
+import { mountSessionAudioPlayer, resolveMediaDataUrl } from "../sessionAudio.js";
+import { mountPinDirectory } from "../pinDirectory.js";
+import { mountInteractiveReader } from "../reader.js?v=20270102a";
 import { categoryMeta, esc, gradeBadge, modeBadge, openImageLightbox } from "../ui.js";
 
 let selectedChildId = null;
 let parentPdfCtx = null;
+let parentPlayers = [];
+let parentDirHandle = null;
+
+function cleanupParentResources() {
+  while (parentPlayers.length) {
+    try { parentPlayers.pop()?.destroy?.(); } catch { /* ignore */ }
+  }
+  parentDirHandle?.destroy?.();
+  parentDirHandle = null;
+}
 
 function availableChildBook(progress, category) {
   const saved = progress || {};
   if (saved.bookId && isBookAvailableToStudents(saved.bookId)) return saved;
   const fallback = getBooksAvailableToStudents().find((book) => book.category === category || book.category === "both");
   return fallback
-    ? {...saved, bookId:fallback.id, page:1, label:`Mulai dari ${fallback.title}`}
-    : {...saved, bookId:null, page:1, label:"Belum ada buku yang dibuka"};
+    ? { ...saved, bookId: fallback.id, page: 1, label: `Mulai dari ${fallback.title}` }
+    : { ...saved, bookId: null, page: 1, label: "Belum ada buku yang dibuka" };
 }
 
 import { renderPerformance } from "./tajwid.js";
 
 export function renderParentView(container, route) {
+  cleanupParentResources();
   const me = getCurrentUser();
   if (!me) return;
 
@@ -104,7 +118,6 @@ function renderParentDashboard(container, child) {
     .slice(0, 4);
 
   container.innerHTML = `
-    <!-- Lightweight Async Sync Info Banner -->
     <div class="card" style="margin-bottom:18px; background:var(--surface-subtle);">
       <div class="card-body row-between" style="padding:12px 18px;">
         <div class="row" style="gap:10px;">
@@ -124,7 +137,6 @@ function renderParentDashboard(container, child) {
       </div>
     </div>
 
-    <!-- Progress KPI Cards -->
     <div class="grid-2" style="margin-bottom:18px;">
       <div class="card">
         <div class="card-body">
@@ -159,7 +171,6 @@ function renderParentDashboard(container, child) {
       </div>
     </div>
 
-    <!-- Multi-Error Analytics + Latest Evaluation & Appreciation -->
     <div class="grid-2">
       <div class="card">
         <div class="card-header">
@@ -230,7 +241,7 @@ function renderParentDashboard(container, child) {
                 <div class="row-between" style="margin-bottom:10px;">
                   <div>
                     <div style="font-weight:800;">${formatDateId(latest.startedAt)}</div>
-                    <div style="font-size:12px; color:var(--text-muted);">${formatTimeId(latest.startedAt)} • ${Math.max(1, Math.round(latest.durationSec / 60))} mnt • ${esc(latest.meetingChannel || "Zoom")}</div>
+                    <div style="font-size:12px; color:var(--text-muted);">${formatTimeId(latest.startedAt)} • ${Math.max(1, Math.round((latest.durationSec || 0) / 60))} mnt • ${esc(latest.meetingChannel || "Zoom")}</div>
                   </div>
                   ${modeBadge(latest.modeType)}
                 </div>
@@ -245,7 +256,7 @@ function renderParentDashboard(container, child) {
                 }
 
                 ${
-                  latest.modules.tahsin
+                  latest.modules?.tahsin
                     ? `<div style="padding:9px 12px; background:var(--surface-subtle); border:1px solid var(--border); border-radius:9px; margin-bottom:8px; font-size:12.5px;">
                          <strong>Tahsin:</strong> ${esc(latest.modules.tahsin.rangeLabel)} ${gradeBadge(latest.modules.tahsin.grade)}
                          <span class="badge ${latest.modules.tahsin.passed ? "badge-success" : "badge-khafi"}">${latest.modules.tahsin.passed ? "Lanjut" : "Ulangi"}</span>
@@ -253,7 +264,7 @@ function renderParentDashboard(container, child) {
                     : ""
                 }
                 ${
-                  latest.modules.tahfidz
+                  latest.modules?.tahfidz
                     ? `<div style="padding:9px 12px; background:var(--surface-gold); border:1px solid #ead8ad; border-radius:9px; margin-bottom:10px; font-size:12.5px;">
                          <strong>Tahfidz:</strong> ${esc(latest.modules.tahfidz.rangeLabel)} ${gradeBadge(latest.modules.tahfidz.grade)}
                          <span class="badge ${latest.modules.tahfidz.passed ? "badge-success" : "badge-khafi"}">${latest.modules.tahfidz.passed ? "Lanjut" : "Muraja'ah"}</span>
@@ -263,33 +274,30 @@ function renderParentDashboard(container, child) {
                 <div style="font-size:13px; color:var(--text); line-height:1.55; margin-bottom:10px;">
                   <strong>Catatan Guru:</strong> ${esc(latest.teacherNote)}
                 </div>
-                ${
-                  latest.fullRecitationAudioUrl
-                    ? `<div class="audio-pill" style="margin-bottom:8px;">
-                         <span style="font-size:12px; font-weight:700; color:var(--gold);">Rekaman Full Setoran:</span>
-                         <audio controls preload="auto" src="${latest.fullRecitationAudioUrl}"></audio>
-                       </div>`
-                    : ""
-                }
-                ${
-                  latest.summaryAudioUrl
-                    ? `<div class="audio-pill" style="margin-bottom:10px;">
-                         <span style="font-size:12px; font-weight:700; color:var(--primary);">Voice Note Guru:</span>
-                         <audio controls preload="auto" src="${latest.summaryAudioUrl}"></audio>
-                       </div>`
-                    : ""
-                }
-                ${
-                  latest.proofImageUrl
-                    ? `<div class="proof-preview-row" style="margin-bottom:12px;">
-                         <img src="${latest.proofImageUrl}" alt="Bukti video call" class="proof-thumb" id="parent-latest-proof" title="Klik untuk memperbesar bukti sesi" />
-                         <div style="font-size:12px; color:var(--text-secondary);">
-                           <strong style="color:var(--text);">Bukti Video Call (${esc(latest.meetingChannel || "Daring")})</strong><br/>
-                           Klik gambar untuk melihat ukuran penuh.
-                         </div>
-                       </div>`
-                    : ""
-                }
+                <div id="parent-latest-full-audio" style="margin-bottom:8px;"></div>
+                <div id="parent-latest-sum-audio" style="margin-bottom:8px;">
+                  ${
+                    latest.summaryAudioUrl
+                      ? `<div class="audio-pill">
+                           <span style="font-size:12px; font-weight:700; color:var(--primary);">Voice Note Guru:</span>
+                           <audio controls preload="none" src="${latest.summaryAudioUrl}"></audio>
+                         </div>`
+                      : ""
+                  }
+                </div>
+                <div id="parent-latest-proof-wrap" style="margin-bottom:12px;">
+                  ${
+                    latest.proofImageUrl
+                      ? `<div class="proof-preview-row">
+                           <img src="${latest.proofImageUrl}" alt="Bukti video call" class="proof-thumb" id="parent-latest-proof" title="Klik untuk memperbesar bukti sesi" />
+                           <div style="font-size:12px; color:var(--text-secondary);">
+                             <strong style="color:var(--text);">Bukti Video Call (${esc(latest.meetingChannel || "Daring")})</strong><br/>
+                             Klik gambar untuk melihat ukuran penuh.
+                           </div>
+                         </div>`
+                      : ""
+                  }
+                </div>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-inspect-latest">
                   ${icon("bookOpen")} Buka PDF &amp; Anotasi Sesi Ini
                 </button>
@@ -300,10 +308,51 @@ function renderParentDashboard(container, child) {
     </div>
   `;
 
+  if (latest) {
+    const fullSlot = container.querySelector("#parent-latest-full-audio");
+    if (fullSlot && (latest.fullRecitationAudioUrl || latest.fullAudioFileId || latest.audioSegments?.length)) {
+      const sessPins = pins.filter((p) => p.sessionId === latest.id);
+      mountSessionAudioPlayer(fullSlot, {
+        sessionId: latest.id,
+        studentId: child.id,
+        sessionObj: latest,
+        pins: sessPins,
+        fallbackUrl: latest.fullRecitationAudioUrl || null,
+      }).then((p) => { if (p) parentPlayers.push(p); });
+    }
+    const sumSlot = container.querySelector("#parent-latest-sum-audio");
+    if (sumSlot && !latest.summaryAudioUrl && latest.summaryAudioFileId) {
+      resolveMediaDataUrl(child.id, latest.summaryAudioFileId, null).then((url) => {
+        if (url && sumSlot.isConnected) {
+          sumSlot.innerHTML = `<div class="audio-pill"><span style="font-size:12px; font-weight:700; color:var(--primary);">Voice Note Guru:</span><audio controls preload="none" src="${url}"></audio></div>`;
+        }
+      });
+    }
+    const proofWrap = container.querySelector("#parent-latest-proof-wrap");
+    if (proofWrap && !latest.proofImageUrl && latest.proofImageFileId) {
+      resolveMediaDataUrl(child.id, latest.proofImageFileId, null).then((url) => {
+        if (url && proofWrap.isConnected) {
+          latest.proofImageUrl = url;
+          proofWrap.innerHTML = `<div class="proof-preview-row"><img src="${url}" alt="Bukti video call" class="proof-thumb" id="parent-latest-proof" title="Klik untuk memperbesar bukti sesi" /><div style="font-size:12px; color:var(--text-secondary);"><strong style="color:var(--text);">Bukti Video Call (${esc(latest.meetingChannel || "Daring")})</strong><br/>Klik gambar untuk melihat ukuran penuh.</div></div>`;
+          proofWrap.querySelector("#parent-latest-proof")?.addEventListener("click", () => {
+            openImageLightbox(url, `Bukti Sesi ${child.name} — ${formatDateId(latest.startedAt)} (${latest.meetingChannel || "Daring"})`);
+          });
+        }
+      });
+    }
+  }
+
+  ensureAllStudentAnnotationsLoaded(child.id).then((updated) => {
+    if (updated && container.isConnected && getStudentAllPins(child.id).length !== pins.length) {
+      renderParentDashboard(container, child);
+    }
+  });
+
   container.querySelector("#btn-open-child-pdf")?.addEventListener("click", () => {
+    const fallback = availableChildBook(child.progress?.tahsin, "tahsin");
     parentPdfCtx = {
-      bookId: child.progress?.tahsin?.bookId || "book_ummi_3",
-      page: child.progress?.tahsin?.page || 1,
+      bookId: fallback.bookId,
+      page: fallback.page || 1,
       mode: "tahsin",
     };
     updateState((st) => {
@@ -327,11 +376,12 @@ function renderParentDashboard(container, child) {
   });
 
   container.querySelector("#btn-inspect-latest")?.addEventListener("click", () => {
-    const mod = latest?.modules.tahsin || latest?.modules.tahfidz;
+    const mod = latest?.modules?.tahsin || latest?.modules?.tahfidz;
+    const fallback = availableChildBook(mod || child.progress?.tahsin, latest?.modules?.tahsin ? "tahsin" : "both");
     parentPdfCtx = {
-      bookId: mod?.bookId || "book_ummi_3",
-      page: mod?.page || 1,
-      mode: latest?.modules.tahsin ? "tahsin" : "tahfidz",
+      bookId: fallback.bookId,
+      page: mod?.page || fallback.page || 1,
+      mode: latest?.modules?.tahsin ? "tahsin" : "tahfidz",
     };
     updateState((st) => {
       st.activeRoute = "pdf";
@@ -345,6 +395,7 @@ function renderParentPdfViewer(container, child) {
   const bookId = isBookAvailableToStudents(requestedBook) ? requestedBook : tahsin.bookId;
   const page = bookId === parentPdfCtx?.bookId ? parentPdfCtx?.page || 1 : tahsin.page || 1;
   const mode = parentPdfCtx?.mode || "tahsin";
+  const initialSelectedPinId = parentPdfCtx?.selectedPinId || null;
 
   container.innerHTML = `
     <div class="card" style="margin-bottom:14px;">
@@ -352,12 +403,14 @@ function renderParentPdfViewer(container, child) {
         <div class="row" style="gap:10px;">
           <span class="badge badge-primary">Hasil Anotasi PDF</span>
           <span style="font-size:13px;">
-            Menampilkan buku PDF sumber &amp; pin koreksi guru milik <strong>${esc(child.name)}</strong>. Klik pin bernomor di PDF untuk membaca detail perbaikan &amp; memutar suara guru.
+            Menampilkan buku PDF sumber &amp; pin koreksi guru milik <strong>${esc(child.name)}</strong>. Klik pin bernomor di PDF atau daftar di bawah untuk membaca detail perbaikan &amp; memutar suara guru.
           </span>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-pdf-back">${icon("chevronLeft")} Kembali</button>
       </div>
     </div>
+
+    <div id="parent-pin-directory"></div>
 
     ${bookId ? `<div id="parent-reader-mount"></div>` : `<div class="card"><div class="card-body empty-state">Admin belum membuka akses buku untuk siswa.</div></div>`}
   `;
@@ -368,22 +421,49 @@ function renderParentPdfViewer(container, child) {
     });
   });
 
-  if (bookId) mountInteractiveReader(container.querySelector("#parent-reader-mount"), {
+  let readerApi = null;
+  if (bookId) {
+    readerApi = mountInteractiveReader(container.querySelector("#parent-reader-mount"), {
+      studentId: child.id,
+      bookId,
+      page,
+      mode,
+      editable: false,
+      allowBookSwitch: true,
+      initialSelectedPinId,
+      onContextChange: (ctx) => {
+        parentPdfCtx = { ...parentPdfCtx, ...ctx };
+      },
+    });
+  }
+
+  parentDirHandle = mountPinDirectory(container.querySelector("#parent-pin-directory"), {
     studentId: child.id,
-    bookId,
-    page,
-    mode,
-    editable: false,
-    allowBookSwitch: true,
-    onContextChange: (ctx) => {
-      parentPdfCtx = { ...parentPdfCtx, ...ctx };
+    onlyAvailableBooks: true,
+    defaultOpen: false,
+    title: `Daftar Seluruh Pin & Catatan Guru — ${child.name}`,
+    onJumpToPin: ({ pinId, bookId: bId, page: pg }) => {
+      if (!isBookAvailableToStudents(bId)) return;
+      parentPdfCtx = { bookId: bId, page: pg, mode: bId === "book_quran" ? "tahfidz" : "tahsin", selectedPinId: pinId };
+      if (readerApi?.setContext) {
+        readerApi.setContext(bId, pg, parentPdfCtx.mode);
+        readerApi.selectPin?.(pinId);
+        container.querySelector("#parent-reader-mount")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      } else {
+        renderParentPdfViewer(container, child);
+      }
     },
+  });
+
+  ensureAllStudentAnnotationsLoaded(child.id).then((updated) => {
+    if (updated && container.isConnected) parentDirHandle?.refresh?.();
   });
 }
 
 function renderParentReports(container, child) {
   const sessions = getStudentSessions(child.id);
   const teacher = getUserById(child.teacherId);
+  const allPins = getStudentAllPins(child.id);
 
   container.innerHTML = `
     <div class="card">
@@ -407,7 +487,7 @@ function renderParentReports(container, child) {
                     <div class="row-between" style="margin-bottom:10px;">
                       <div>
                         <div style="font-weight:800; font-size:15px;">${formatDateId(sess.startedAt)} (${formatTimeId(sess.startedAt)} – ${formatTimeId(sess.endedAt)})</div>
-                        <div style="font-size:12px; color:var(--text-muted);">Durasi ${Math.max(1, Math.round(sess.durationSec / 60))} mnt • Media: ${esc(sess.meetingChannel || "Zoom")} • SOP Pembukaan, Doa &amp; Khotmil Qur'an Terlaksana</div>
+                        <div style="font-size:12px; color:var(--text-muted);">Durasi ${Math.max(1, Math.round((sess.durationSec || 0) / 60))} mnt • Media: ${esc(sess.meetingChannel || "Zoom")} • SOP Pembukaan, Doa &amp; Khotmil Qur'an Terlaksana</div>
                       </div>
                       <div class="row" style="gap:6px;">
                         ${
@@ -433,7 +513,7 @@ function renderParentReports(container, child) {
 
                     <div class="grid-2" style="margin-bottom:12px;">
                       ${
-                        sess.modules.tahsin
+                        sess.modules?.tahsin
                           ? `<div style="padding:10px 12px; border-radius:10px; background:var(--surface-subtle); border:1px solid var(--border);">
                                <div class="row-between" style="margin-bottom:4px;">
                                  <strong style="font-size:12.5px; color:var(--primary);">📖 Modul Tahsin</strong>
@@ -447,7 +527,7 @@ function renderParentReports(container, child) {
                           : ""
                       }
                       ${
-                        sess.modules.tahfidz
+                        sess.modules?.tahfidz
                           ? `<div style="padding:10px 12px; border-radius:10px; background:var(--surface-gold); border:1px solid #ead8ad;">
                                <div class="row-between" style="margin-bottom:4px;">
                                  <strong style="font-size:12.5px; color:var(--gold);">🧠 Modul Tahfidz</strong>
@@ -475,43 +555,40 @@ function renderParentReports(container, child) {
                     <div style="font-size:12.5px; color:var(--text-secondary); margin-bottom:10px;">
                       <strong>Target Pertemuan Berikutnya:</strong> ${esc(sess.nextTarget)}
                     </div>
-                    ${
-                      sess.fullRecitationAudioUrl
-                        ? `<div class="audio-pill" style="margin-bottom:8px;">
-                             <span style="font-size:12px; font-weight:700; color:var(--gold);">Rekaman Full Setoran / Hafalan:</span>
-                             <audio controls preload="auto" src="${sess.fullRecitationAudioUrl}"></audio>
-                           </div>`
-                        : ""
-                    }
-                    ${
-                      sess.summaryAudioUrl
-                        ? `<div class="audio-pill" style="margin-bottom:10px;">
-                             <span style="font-size:12px; font-weight:600; color:var(--primary);">Voice Note Guru:</span>
-                             <audio controls preload="auto" src="${sess.summaryAudioUrl}"></audio>
-                           </div>`
-                        : ""
-                    }
-                    ${
-                      sess.proofImageUrl
-                        ? `<div class="proof-preview-row" style="margin-bottom:12px;">
-                             <img src="${sess.proofImageUrl}" alt="Bukti video call" class="proof-thumb" data-parent-proof="${esc(sess.id)}" title="Klik untuk perbesar" />
-                             <div style="font-size:12px; color:var(--text-secondary);">
-                               <strong style="color:var(--text);">Bukti Dokumentasi Video Call (${esc(sess.meetingChannel || "Daring")})</strong><br/>
-                               Terlampir sebagai bukti kehadiran &amp; pembelajaran. Klik untuk memperbesar.
-                             </div>
-                           </div>`
-                        : ""
-                    }
+                    <div data-rep-full-audio="${esc(sess.id)}" style="margin-bottom:8px;"></div>
+                    <div data-rep-sum-audio="${esc(sess.id)}" style="margin-bottom:8px;">
+                      ${
+                        sess.summaryAudioUrl
+                          ? `<div class="audio-pill">
+                               <span style="font-size:12px; font-weight:600; color:var(--primary);">Voice Note Guru:</span>
+                               <audio controls preload="none" src="${sess.summaryAudioUrl}"></audio>
+                             </div>`
+                          : ""
+                      }
+                    </div>
+                    <div data-rep-proof="${esc(sess.id)}" style="margin-bottom:12px;">
+                      ${
+                        sess.proofImageUrl
+                          ? `<div class="proof-preview-row">
+                               <img src="${sess.proofImageUrl}" alt="Bukti video call" class="proof-thumb" data-parent-proof="${esc(sess.id)}" title="Klik untuk perbesar" />
+                               <div style="font-size:12px; color:var(--text-secondary);">
+                                 <strong style="color:var(--text);">Bukti Dokumentasi Video Call (${esc(sess.meetingChannel || "Daring")})</strong><br/>
+                                 Terlampir sebagai bukti kehadiran &amp; pembelajaran. Klik untuk memperbesar.
+                               </div>
+                             </div>`
+                          : ""
+                      }
+                    </div>
                     <div class="row no-print">
                       ${
-                        sess.modules.tahsin
+                        sess.modules?.tahsin
                           ? `<button type="button" class="btn btn-secondary btn-sm" data-open-ann-book="${esc(sess.modules.tahsin.bookId)}" data-open-ann-page="${sess.modules.tahsin.page}" data-open-ann-mode="tahsin">
                                ${icon("bookOpen")} Buka PDF Anotasi Tahsin
                              </button>`
                           : ""
                       }
                       ${
-                        sess.modules.tahfidz
+                        sess.modules?.tahfidz
                           ? `<button type="button" class="btn btn-secondary btn-sm" data-open-ann-book="${esc(sess.modules.tahfidz.bookId)}" data-open-ann-page="${sess.modules.tahfidz.page}" data-open-ann-mode="tahfidz">
                                ${icon("bookOpen")} Buka PDF Anotasi Tahfidz
                              </button>`
@@ -525,6 +602,42 @@ function renderParentReports(container, child) {
       </div>
     </div>
   `;
+
+  ensureAllStudentAnnotationsLoaded(child.id).catch(() => {});
+
+  sessions.forEach((sess) => {
+    const fullSlot = container.querySelector(`[data-rep-full-audio="${CSS.escape(sess.id)}"]`);
+    if (fullSlot && (sess.fullRecitationAudioUrl || sess.fullAudioFileId || sess.audioSegments?.length)) {
+      const sessPins = allPins.filter((p) => p.sessionId === sess.id);
+      mountSessionAudioPlayer(fullSlot, {
+        sessionId: sess.id,
+        studentId: child.id,
+        sessionObj: sess,
+        pins: sessPins,
+        fallbackUrl: sess.fullRecitationAudioUrl || null,
+      }).then((p) => { if (p) parentPlayers.push(p); });
+    }
+    const sumSlot = container.querySelector(`[data-rep-sum-audio="${CSS.escape(sess.id)}"]`);
+    if (sumSlot && !sess.summaryAudioUrl && sess.summaryAudioFileId) {
+      resolveMediaDataUrl(child.id, sess.summaryAudioFileId, null).then((url) => {
+        if (url && sumSlot.isConnected) {
+          sumSlot.innerHTML = `<div class="audio-pill"><span style="font-size:12px; font-weight:600; color:var(--primary);">Voice Note Guru:</span><audio controls preload="none" src="${url}"></audio></div>`;
+        }
+      });
+    }
+    const proofSlot = container.querySelector(`[data-rep-proof="${CSS.escape(sess.id)}"]`);
+    if (proofSlot && !sess.proofImageUrl && sess.proofImageFileId) {
+      resolveMediaDataUrl(child.id, sess.proofImageFileId, null).then((url) => {
+        if (url && proofSlot.isConnected) {
+          sess.proofImageUrl = url;
+          proofSlot.innerHTML = `<div class="proof-preview-row"><img src="${url}" alt="Bukti video call" class="proof-thumb" data-parent-proof="${esc(sess.id)}" title="Klik untuk perbesar" /><div style="font-size:12px; color:var(--text-secondary);"><strong style="color:var(--text);">Bukti Dokumentasi Video Call (${esc(sess.meetingChannel || "Daring")})</strong><br/>Terlampir sebagai bukti kehadiran &amp; pembelajaran. Klik untuk memperbesar.</div></div>`;
+          proofSlot.querySelector("[data-parent-proof]")?.addEventListener("click", () => {
+            openImageLightbox(url, `Bukti Sesi ${child.name} — ${formatDateId(sess.startedAt)} (${sess.meetingChannel || "Daring"})`);
+          });
+        }
+      });
+    }
+  });
 
   container.querySelector("#btn-print-report")?.addEventListener("click", () => {
     window.print();

@@ -214,6 +214,66 @@ function createDefaultState() {
   };
 }
 
+export function hydrateStudentProgressFromSessions(targetState = state) {
+  if (!targetState || !Array.isArray(targetState.users) || !Array.isArray(targetState.sessions)) return;
+  const sessionsByStudent = new Map();
+  targetState.sessions.forEach((sess) => {
+    if (!sess || !sess.studentId) return;
+    const list = sessionsByStudent.get(sess.studentId) || [];
+    list.push(sess);
+    sessionsByStudent.set(sess.studentId, list);
+  });
+  for (const list of sessionsByStudent.values()) {
+    list.sort((a, b) => new Date(b.startedAt || b.date || 0) - new Date(a.startedAt || a.date || 0));
+  }
+  targetState.users.forEach((u) => {
+    if (!u || u.role !== "siswa") return;
+    if (!u.progress || typeof u.progress !== "object") u.progress = {};
+    const list = sessionsByStudent.get(u.id) || [];
+    const latestTahsinSess = list.find((sess) => sess.modules?.tahsin);
+    if (latestTahsinSess) {
+      const tm = latestTahsinSess.modules.tahsin;
+      const cur = u.progress.tahsin || {};
+      const passed = Boolean(tm.passed) && isGradePassing(tm.grade);
+      const countPassed = list.filter((x) => x.modules?.tahsin?.passed).length;
+      const countAll = list.filter((x) => x.modules?.tahsin).length;
+      if (!cur.label || !cur.bookId || !cur.lastGrade) {
+        u.progress.tahsin = {
+          bookId: tm.bookId || cur.bookId || "book_iqro",
+          jilid: tm.jilid || cur.jilid || 1,
+          bookPage: tm.endBookPage || tm.bookPage || cur.bookPage || 1,
+          page: Number(tm.endPage || tm.page || cur.page) || 1,
+          label: tm.rangeLabel || cur.label || "Tahsin",
+          lastGrade: tm.grade || cur.lastGrade || "",
+          lastPassed: passed,
+          percent: cur.percent || Math.min(100, 15 + countPassed * 8 + (countAll - countPassed) * 2),
+          nextTarget: latestTahsinSess.nextTarget || cur.nextTarget || "",
+        };
+      }
+    }
+    const latestTahfidzSess = list.find((sess) => sess.modules?.tahfidz);
+    if (latestTahfidzSess) {
+      const hm = latestTahfidzSess.modules.tahfidz;
+      const cur = u.progress.tahfidz || {};
+      const passed = Boolean(hm.passed) && isGradePassing(hm.grade);
+      const countPassed = list.filter((x) => x.modules?.tahfidz?.passed).length;
+      const countAll = list.filter((x) => x.modules?.tahfidz).length;
+      if (!cur.surah || !cur.bookId || !cur.lastGrade) {
+        u.progress.tahfidz = {
+          bookId: hm.bookId || cur.bookId || "book_quran",
+          page: Number(hm.endPage || hm.page || cur.page) || 545,
+          surah: hm.rangeLabel || cur.surah || "Tahfidz",
+          juz: cur.juz || "Juz 30",
+          lastGrade: hm.grade || cur.lastGrade || "",
+          lastPassed: passed,
+          percent: cur.percent || Math.min(100, 15 + countPassed * 8 + (countAll - countPassed) * 2),
+          nextTarget: latestTahfidzSess.nextTarget || cur.nextTarget || "",
+        };
+      }
+    }
+  });
+}
+
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -245,6 +305,7 @@ function loadState() {
         if (!knownBookIds.has(book.id)) merged.books.push(structuredClone(book));
       });
     }
+    hydrateStudentProgressFromSessions(merged);
     return merged;
   } catch {
     return createDefaultState();
@@ -307,9 +368,45 @@ window.addEventListener("storage", (e) => {
   }
 });
 
+function stripHeavyMediaForStorage(st) {
+  const MAX_DATA_URL_LEN = 32000;
+  const slimMedia = (v) => (typeof v === "string" && v.startsWith("data:") && v.length > MAX_DATA_URL_LEN ? null : v);
+  const slimSession = (sess) => {
+    if (!sess) return sess;
+    return {
+      ...sess,
+      fullRecitationAudioUrl: slimMedia(sess.fullRecitationAudioUrl),
+      summaryAudioUrl: slimMedia(sess.summaryAudioUrl),
+      proofImageUrl: slimMedia(sess.proofImageUrl),
+    };
+  };
+  const slimAnnotations = {};
+  if (st.annotations && typeof st.annotations === "object") {
+    for (const [k, v] of Object.entries(st.annotations)) {
+      if (!v || typeof v !== "object") continue;
+      slimAnnotations[k] = {
+        ...v,
+        pins: Array.isArray(v.pins)
+          ? v.pins.map((p) => ({
+              ...p,
+              audioDataUrl: slimMedia(p.audioDataUrl),
+              snapshotDataUrl: slimMedia(p.snapshotDataUrl),
+            }))
+          : [],
+      };
+    }
+  }
+  return {
+    ...st,
+    activeSession: slimSession(st.activeSession),
+    sessions: Array.isArray(st.sessions) ? st.sessions.map(slimSession) : [],
+    annotations: slimAnnotations,
+  };
+}
+
 function persist() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stripHeavyMediaForStorage(state)));
   } catch (err) {
     console.warn("Storage quota warning:", err);
   }

@@ -55,21 +55,23 @@ export function modeBadge(modeType) {
   return `<span class="badge badge-success">Tahsin</span>`;
 }
 
-export function showToast(message) {
+export function showToast(message, type = "info") {
   const root = document.getElementById("toast-root");
   if (!root) return;
   const el = document.createElement("div");
-  el.className = "toast";
-  el.innerHTML = `${icon("checkCircle")} <span>${esc(message)}</span>`;
+  const isError = type === "error";
+  el.className = `toast${isError ? " toast-error" : ""}`;
+  el.setAttribute("role", isError ? "alert" : "status");
+  el.innerHTML = `${icon(isError ? "x" : "checkCircle")} <span>${esc(message)}</span>`;
   root.appendChild(el);
   setTimeout(() => {
     el.style.opacity = "0";
     el.style.transition = "opacity 0.25s ease";
     setTimeout(() => el.remove(), 260);
-  }, 2800);
+  }, isError ? 4200 : 2800);
 }
 
-export function openModal({ title, bodyHtml, footerHtml = "", wide = false, onMount = null }) {
+export function openModal({ title, bodyHtml, footerHtml = "", wide = false, onMount = null, onClose = null }) {
   const root = document.getElementById("modal-root");
   if (!root) return () => {};
   root.innerHTML = `
@@ -87,8 +89,12 @@ export function openModal({ title, bodyHtml, footerHtml = "", wide = false, onMo
     </div>
   `;
 
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
     root.innerHTML = "";
+    try { onClose?.(); } catch { /* ignore */ }
   };
 
   root.querySelector("#modal-close-btn")?.addEventListener("click", close);
@@ -464,6 +470,20 @@ export function mountProofUploader(
   };
 
   window.addEventListener("paste", handlePaste);
+  let detached = false;
+  let watch = null;
+  const cleanup = () => {
+    if (detached) return;
+    detached = true;
+    watch?.disconnect();
+    window.removeEventListener("paste", handlePaste);
+  };
+  if (typeof MutationObserver !== "undefined" && typeof document !== "undefined") {
+    watch = new MutationObserver(() => {
+      if (!container.isConnected) cleanup();
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+  }
 
   function render() {
     container.innerHTML = `
@@ -574,7 +594,5 @@ export function mountProofUploader(
 
   render();
 
-  return () => {
-    window.removeEventListener("paste", handlePaste);
-  };
+  return cleanup;
 }

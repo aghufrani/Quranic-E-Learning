@@ -26,7 +26,28 @@ var CONFIG = {
   ROOT_FOLDER_ID: "1zn85LOd4S4YQUn6uVSSxr4-z1W8nL34V",
   BOOKS_FOLDER_ID: "1bTgE4zJfXNktYNuVIG80soprRMiR6o_t",
   DB_NAME: "DB_Quranic_ELearning",
+  FIREBASE_PROJECT_ID: "quranic-e-learning",
+  FIREBASE_WEB_API_KEY: "AIzaSyAD6YhLxcrZjKoCkXJ5Wb6IpY9oDXA1m-8",
+  PRIMARY_ADMIN_EMAILS: ["backuptugasmansamuba@gmail.com"],
 };
+
+function isPrimaryAdminEmail_(email) {
+  var norm = String(email || "").trim().toLowerCase();
+  if (!norm) return false;
+  var list = (CONFIG.PRIMARY_ADMIN_EMAILS || []).map(function (e) {
+    return String(e || "").trim().toLowerCase();
+  });
+  try {
+    var extra = PropertiesService.getScriptProperties().getProperty("PRIMARY_ADMIN_EMAILS") || "";
+    extra.split(",").forEach(function (e) {
+      var trimmed = String(e || "").trim().toLowerCase();
+      if (trimmed) list.push(trimmed);
+    });
+  } catch (err) {
+    // ignore if script properties unavailable in tests
+  }
+  return list.indexOf(norm) >= 0;
+}
 
 function getOrCreateSubfolder_(parent, name) {
   var it = parent.getFoldersByName(name);
@@ -184,8 +205,11 @@ function canAccessStudent_(actor, studentId, table) {
 
 function requireAuth_(token, lookup) {
   if (!token) throw new Error("AUTH_REQUIRED");
-  var userId = CacheService.getScriptCache().get("auth:" + token);
+  var cache = CacheService.getScriptCache();
+  var userId = cache.get("auth:" + token);
   if (!userId) throw new Error("AUTH_EXPIRED");
+  // Refresh token TTL on active requests (sliding 6-hour session)
+  try { cache.put("auth:" + token, String(userId), 21600); } catch (err) { /* ignore */ }
   if (lookup) lookup.table = userTable_();
   var user = findUserById_(userId, lookup && lookup.table);
   if (!user) throw new Error("AUTH_INVALID");
@@ -207,9 +231,83 @@ function login_(email, password) {
   });
   if (!target || !target.password_salt || !target.password_hash || digest_(String(target.password_salt) + String(password)) !== String(target.password_hash)) {
     cache.put(attemptKey, String(attempts + 1), 900);
-    throw new Error("Email atau PIN tidak valid.");
+    throw new Error("Email atau kata sandi tidak valid.");
   }
   cache.remove(attemptKey);
+  var token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, "");
+  CacheService.getScriptCache().put("auth:" + token, String(target.id), 21600);
+  return { ok: true, token: token, expiresIn: 21600, user: publicUser_(target) };
+}
+
+function decodeJwtPayload_(jwt) {
+  var parts = String(jwt || "").split(".");
+  if (parts.length !== 3 || !parts[1]) throw new Error("Format token Google tidak valid.");
+  var b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+  while (b64.length % 4) b64 += "=";
+  var bytes = Utilities.base64Decode(b64);
+  var text = Utilities.newBlob(bytes).getDataAsString("UTF-8");
+  return JSON.parse(text);
+}
+
+function loginGoogle_(idToken) {
+  if (!idToken || typeof idToken !== "string") throw new Error("Token Google wajib diisi.");
+  var jwtPayload = decodeJwtPayload_(idToken);
+  var expectedIss = "https://securetoken.google.com/" + CONFIG.FIREBASE_PROJECT_ID;
+  if (jwtPayload.aud !== CONFIG.FIREBASE_PROJECT_ID || jwtPayload.iss !== expectedIss) {
+    throw new Error("Token Google tidak sesuai dengan proyek aplikasi ini.");
+  }
+  var lookupUrl = "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + encodeURIComponent(CONFIG.FIREBASE_WEB_API_KEY);
+  var response = UrlFetchApp.fetch(lookupUrl, {
+    method: "post",
+    contentType: "application/json",
+    payload: JSON.stringify({ idToken: String(idToken) }),
+    muteHttpExceptions: true,
+  });
+  if (response.getResponseCode() !== 200) {
+    throw new Error("Verifikasi token Google gagal (HTTP " + response.getResponseCode() + ").");
+  }
+  var fbData = JSON.parse(response.getContentText() || "{}");
+  var fbUser = fbData.users && fbData.users[0];
+  if (!fbUser || !fbUser.email || fbUser.emailVerified !== true) {
+    throw new Error("Akun Google belum terverifikasi atau email tidak ditemukan.");
+  }
+  var email = String(fbUser.email).trim().toLowerCase();
+  var table = userTable_();
+  var target = null;
+  var targetRowIndex = -1;
+  table.rows.some(function (row, idx) {
+    var u = userFromRow_(table.headers, row);
+    if (String(u.email || "").trim().toLowerCase() === email) {
+      target = u;
+      targetRowIndex = idx;
+      return true;
+    }
+    return false;
+  });
+  if (target) {
+    if (isPrimaryAdminEmail_(email) && String(target.role) !== "admin") {
+      var roleCol = table.headers.indexOf("role") + 1;
+      if (roleCol > 0) table.sheet.getRange(targetRowIndex + 2, roleCol).setValue("admin");
+      target.role = "admin";
+    }
+  } else if (isPrimaryAdminEmail_(email)) {
+    var newAdmin = {
+      id: "u_admin_primary",
+      role: "admin",
+      name: String(fbUser.displayName || "Admin Utama").trim(),
+      email: email,
+      class_or_title: "Super Admin Lembaga",
+      teacher_id: "",
+      parent_id: "",
+      progress_json: "",
+      password_salt: "",
+      password_hash: "",
+    };
+    table.sheet.appendRow(table.headers.map(function (h) { return newAdmin[h] || ""; }));
+    target = newAdmin;
+  } else {
+    throw new Error("Email " + email + " belum terdaftar di sistem. Minta Admin mendaftarkan email ini terlebih dahulu.");
+  }
   var token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, "");
   CacheService.getScriptCache().put("auth:" + token, String(target.id), 21600);
   return { ok: true, token: token, expiresIn: 21600, user: publicUser_(target) };
@@ -332,9 +430,64 @@ function doGet(e) {
         return jsonOut_({ ok: true, schedules: schedules });
       }
       var sessionRows = ssRead.getSheetByName("Sessions").getDataRange().getValues();
-      var sessions = sessionRows.slice(1).map(function (r) {
-        return { id:r[0], studentId:r[1], teacherId:r[2], date:r[3], startedAt:r[4], endedAt:r[5], durationSec:r[6], modeType:r[7], punctuality:JSON.parse(r[8] || "{}"), modules:{tahsin:JSON.parse(r[9] || "null"),tahfidz:JSON.parse(r[10] || "null")}, errorSummary:JSON.parse(r[11] || "{}"), appreciation:r[19] || "", teacherNote:r[12], nextTarget:r[13], tajwidOral:JSON.parse(r[17] || "null") };
-      }).filter(function (s) { return actor.role === "admin" || (actor.role === "guru" && String(s.teacherId) === String(actor.id)) || canAccessStudent_(actor, s.studentId); });
+      var sessionMap = {};
+      var sessionOrder = [];
+      sessionRows.slice(1).forEach(function (r) {
+        var sid = String(r[0] || "");
+        if (!sid) return;
+        var punct = {};
+        try { punct = JSON.parse(r[8] || "{}"); } catch (e) { punct = {}; }
+        var rawDate = r[3];
+        var dateStr = "";
+        if (rawDate instanceof Date) {
+          dateStr = rawDate.toISOString().slice(0, 10);
+        } else {
+          dateStr = String(rawDate || "").slice(0, 10);
+        }
+        var rawFull = String(r[14] || "");
+        var audioSegments = [];
+        var fullAudioFileId = "";
+        if (rawFull && rawFull.charAt(0) === "[") {
+          try {
+            var parsedSegs = JSON.parse(rawFull);
+            if (Array.isArray(parsedSegs)) audioSegments = parsedSegs;
+          } catch (e) { audioSegments = []; }
+        } else if (rawFull && rawFull !== "saved") {
+          fullAudioFileId = rawFull;
+        }
+        var rawSum = String(r[15] || "");
+        var rawProof = String(r[16] || "");
+        var obj = {
+          id: sid,
+          studentId: String(r[1] || ""),
+          teacherId: String(r[2] || ""),
+          date: dateStr,
+          startedAt: r[4] instanceof Date ? r[4].toISOString() : String(r[4] || ""),
+          endedAt: r[5] instanceof Date ? r[5].toISOString() : String(r[5] || ""),
+          durationSec: Number(r[6] || 0),
+          modeType: String(r[7] || "tahsin"),
+          meetingChannel: String((punct && punct.meetingChannel) || "Zoom"),
+          punctuality: punct,
+          modules: {
+            tahsin: JSON.parse(r[9] || "null"),
+            tahfidz: JSON.parse(r[10] || "null"),
+          },
+          errorSummary: JSON.parse(r[11] || "{}"),
+          teacherNote: String(r[12] || ""),
+          nextTarget: String(r[13] || ""),
+          fullAudioFileId: fullAudioFileId,
+          audioSegments: audioSegments,
+          summaryAudioFileId: rawSum && rawSum !== "saved" ? rawSum : "",
+          proofImageFileId: rawProof && rawProof !== "saved" ? rawProof : "",
+          tajwidOral: JSON.parse(r[17] || "null"),
+          appreciation: String(r[19] || ""),
+        };
+        if (actor.role === "admin" || (actor.role === "guru" && String(obj.teacherId) === String(actor.id)) || canAccessStudent_(actor, obj.studentId)) {
+          if (!Object.prototype.hasOwnProperty.call(sessionMap, sid)) sessionOrder.push(sid);
+          sessionMap[sid] = obj; // Keep LAST occurrence to deduplicate repeated rows
+        }
+      });
+      var sessions = sessionOrder.map(function (id) { return sessionMap[id]; });
       return jsonOut_({ ok: true, sessions: sessions });
     }
 
@@ -389,6 +542,154 @@ function doGet(e) {
       return jsonOut_({ ok: true, data: JSON.parse(content) });
     }
 
+    if (action === "getStudentAnnotations") {
+      var annLookup = {};
+      var actorAllAnn = requireAuth_(e.parameter.token, annLookup);
+      var reqStudentId = String(e.parameter.studentId || "");
+      var targetStudentIds = [];
+      if (reqStudentId) {
+        if (!canAccessStudent_(actorAllAnn, reqStudentId, annLookup.table)) throw new Error("FORBIDDEN");
+        targetStudentIds.push(reqStudentId);
+      } else {
+        annLookup.table.rows.forEach(function (row) {
+          var u = userFromRow_(annLookup.table.headers, row);
+          if (u.role !== "siswa") return;
+          if (canAccessStudent_(actorAllAnn, u.id, annLookup.table)) targetStudentIds.push(String(u.id));
+        });
+      }
+      var allAnnRoot = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
+      var annParent = getOrCreateSubfolder_(allAnnRoot, "Anotasi_Siswa");
+      var annMap = {};
+      targetStudentIds.forEach(function (sid) {
+        var subIt = annParent.getFoldersByName(sid);
+        if (!subIt.hasNext()) return;
+        var filesIt = subIt.next().getFiles();
+        while (filesIt.hasNext()) {
+          var f = filesIt.next();
+          var m = /^(.+)_p(\d+)\.json$/.exec(f.getName());
+          if (!m) continue;
+          try {
+            var parsed = JSON.parse(f.getBlob().getDataAsString());
+            annMap[sid + "::" + m[1] + "::" + m[2]] = parsed;
+          } catch (parseErr) { /* skip malformed file */ }
+        }
+      });
+      return jsonOut_({ ok: true, annotations: annMap });
+    }
+
+    if (action === "getTajwidProgress") {
+      var tjLookup = {};
+      var actorTj = requireAuth_(e.parameter.token, tjLookup);
+      var tjStudentId = String(e.parameter.studentId || "");
+      if (tjStudentId && !canAccessStudent_(actorTj, tjStudentId, tjLookup.table)) throw new Error("FORBIDDEN");
+      var ssTjRead = getOrCreateDatabase_();
+      var tjReadRows = ssTjRead.getSheetByName("Tajwid_Progress").getDataRange().getValues();
+      var tjMap = {};
+      tjReadRows.slice(1).forEach(function (r) {
+        var sid = String(r[0] || "");
+        if (!sid) return;
+        if (tjStudentId && sid !== tjStudentId) return;
+        if (!canAccessStudent_(actorTj, sid, tjLookup.table)) return;
+        try {
+          tjMap[sid] = {
+            pretest: JSON.parse(r[1] || "null"),
+            completedChapters: JSON.parse(r[2] || "[]"),
+            chapterQuizzes: JSON.parse(r[3] || "{}"),
+            finalExam: JSON.parse(r[4] || "null"),
+            oralChecks: JSON.parse(r[5] || "[]"),
+          };
+        } catch (err) { /* ignore malformed row */ }
+      });
+      return jsonOut_({ ok: true, tajwidProgress: tjMap });
+    }
+
+    if (action === "listSessionAudio") {
+      var actorLa = requireAuth_(e.parameter.token);
+      var laStudentId = String(e.parameter.studentId || "");
+      var laSessionId = String(e.parameter.sessionId || "");
+      if (!laStudentId || !laSessionId || !canAccessStudent_(actorLa, laStudentId)) throw new Error("FORBIDDEN");
+      var laRoot = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
+      var laAudioRoot = getOrCreateSubfolder_(laRoot, "Rekaman_Audio");
+      var laStIt = laAudioRoot.getFoldersByName(laStudentId);
+      var laFiles = [];
+      if (laStIt.hasNext()) {
+        var laIt = laStIt.next().getFiles();
+        while (laIt.hasNext()) {
+          var af = laIt.next();
+          if (af.getName().indexOf(laSessionId + "_") === 0) {
+            laFiles.push({
+              fileId: af.getId(),
+              name: af.getName(),
+              mimeType: af.getMimeType(),
+              size: af.getSize(),
+            });
+          }
+        }
+      }
+      laFiles.sort(function (a, b) { return a.name.localeCompare(b.name); });
+      return jsonOut_({ ok: true, files: laFiles });
+    }
+
+    if (action === "getMedia") {
+      var actorMedia = requireAuth_(e.parameter.token);
+      var mStudentId = String(e.parameter.studentId || "");
+      var mFileId = String(e.parameter.fileId || "");
+      if (!mStudentId || !mFileId || !canAccessStudent_(actorMedia, mStudentId)) throw new Error("FORBIDDEN");
+      var mRoot = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
+      var allowedFolderIds = {};
+      ["Rekaman_Audio", "Bukti_Sesi"].forEach(function (folderName) {
+        var pIt = mRoot.getFoldersByName(folderName);
+        if (!pIt.hasNext()) return;
+        var sIt = pIt.next().getFoldersByName(mStudentId);
+        if (sIt.hasNext()) allowedFolderIds[sIt.next().getId()] = true;
+      });
+      var mFile = DriveApp.getFileById(mFileId);
+      var parents = mFile.getParents();
+      var inAllowedFolder = false;
+      while (parents.hasNext()) {
+        if (allowedFolderIds[parents.next().getId()]) { inAllowedFolder = true; break; }
+      }
+      if (!inAllowedFolder) throw new Error("FORBIDDEN");
+      var mBlob = mFile.getBlob();
+      var mMime = mBlob.getContentType() || mFile.getMimeType() || "application/octet-stream";
+      var mB64 = Utilities.base64Encode(mBlob.getBytes());
+      return jsonOut_({
+        ok: true,
+        fileId: mFile.getId(),
+        fileName: mFile.getName(),
+        mimeType: mMime,
+        dataUrl: "data:" + mMime + ";base64," + mB64,
+      });
+    }
+
+    if (action === "getSop") {
+      requireAuth_(e.parameter.token);
+      var ssSop = getOrCreateDatabase_();
+      var sopRows = ssSop.getSheetByName("Curriculum_SOP").getDataRange().getValues();
+      var sopObj = null;
+      for (var soi = 1; soi < sopRows.length; soi++) {
+        if (String(sopRows[soi][0]) === "sop") {
+          try { sopObj = JSON.parse(sopRows[soi][1] || "null"); } catch (err) { sopObj = null; }
+        }
+      }
+      return jsonOut_({ ok: true, sop: sopObj });
+    }
+
+    if (action === "getTemplates") {
+      requireAuth_(e.parameter.token);
+      var ssTpl = getOrCreateDatabase_();
+      var tplRows = ssTpl.getSheetByName("Error_Templates").getDataRange().getValues();
+      var templates = tplRows.slice(1).filter(function (r) { return Boolean(r[0]); }).map(function (r) {
+        return {
+          id: String(r[0]),
+          category: String(r[1] || "lazim"),
+          label: String(r[2] || ""),
+          tip: String(r[3] || ""),
+        };
+      });
+      return jsonOut_({ ok: true, templates: templates });
+    }
+
     return jsonOut_({ ok: false, error: "Action GET tidak dikenal: " + action });
   } catch (err) {
     return jsonOut_({ ok: false, error: String(err) });
@@ -401,6 +702,7 @@ function doPost(e) {
     var action = body.action;
 
     if (action === "login") return jsonOut_(login_(body.email, body.password));
+    if (action === "loginGoogle") return jsonOut_(loginGoogle_(body.idToken));
     if (action === "logout") {
       if (body.token) CacheService.getScriptCache().remove("auth:" + body.token);
       return jsonOut_({ ok: true });
@@ -459,7 +761,7 @@ function doPost(e) {
     }
 
     if (action === "uploadProof") {
-      if (!canAccessStudent_(actor, body.studentId) || actor.role !== "siswa") throw new Error("FORBIDDEN");
+      if (!canAccessStudent_(actor, body.studentId) || actor.role === "wali") throw new Error("FORBIDDEN");
       var rootP = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
       var proofRoot = getOrCreateSubfolder_(rootP, "Bukti_Sesi");
       var stProofFolder = getOrCreateSubfolder_(proofRoot, body.studentId);
@@ -472,6 +774,25 @@ function doPost(e) {
       return jsonOut_({ ok: true, fileId: pCreated.getId(), url: pCreated.getUrl() });
     }
 
+    if (action === "saveSop") {
+      if (actor.role !== "admin") throw new Error("FORBIDDEN");
+      var ssSopWrite = getOrCreateDatabase_();
+      var sopSheet = ssSopWrite.getSheetByName("Curriculum_SOP");
+      var sopRowsW = sopSheet.getDataRange().getValues();
+      var sopJsonStr = JSON.stringify(body.sop || {});
+      var sopUpdatedAt = new Date().toISOString();
+      var sopFound = false;
+      for (var sj = 1; sj < sopRowsW.length; sj++) {
+        if (String(sopRowsW[sj][0]) === "sop") {
+          sopSheet.getRange(sj + 1, 1, 1, 3).setValues([["sop", sopJsonStr, sopUpdatedAt]]);
+          sopFound = true;
+          break;
+        }
+      }
+      if (!sopFound) sopSheet.appendRow(["sop", sopJsonStr, sopUpdatedAt]);
+      return jsonOut_({ ok: true, updatedAt: sopUpdatedAt });
+    }
+
     if (action === "saveTemplate") {
       if (actor.role !== "admin") throw new Error("FORBIDDEN");
       var ssT = getOrCreateDatabase_();
@@ -479,6 +800,30 @@ function doPost(e) {
       var t = body.template;
       tplSheet.appendRow([t.id, t.category, t.label, t.tip || ""]);
       return jsonOut_({ ok: true, templateId: t.id });
+    }
+
+    if (action === "deleteTemplate") {
+      if (actor.role !== "admin") throw new Error("FORBIDDEN");
+      var delTplSheet = getOrCreateDatabase_().getSheetByName("Error_Templates");
+      var delTplRows = delTplSheet.getDataRange().getValues();
+      for (var dti = delTplRows.length - 1; dti >= 1; dti--) {
+        if (String(delTplRows[dti][0]) === String(body.templateId)) {
+          delTplSheet.deleteRow(dti + 1);
+        }
+      }
+      return jsonOut_({ ok: true });
+    }
+
+    if (action === "deleteSession") {
+      if (actor.role !== "admin") throw new Error("FORBIDDEN");
+      var delSessSheet = getOrCreateDatabase_().getSheetByName("Sessions");
+      var delSessRows = delSessSheet.getDataRange().getValues();
+      for (var dsi = delSessRows.length - 1; dsi >= 1; dsi--) {
+        if (String(delSessRows[dsi][0]) === String(body.sessionId)) {
+          delSessSheet.deleteRow(dsi + 1);
+        }
+      }
+      return jsonOut_({ ok: true });
     }
 
     if (action === "saveSchedule") {
@@ -517,7 +862,8 @@ function doPost(e) {
         if (String(row[emailIndex] || "").toLowerCase() === email && String(row[idIndex]) !== String(incoming.id)) throw new Error("Email sudah digunakan.");
       });
       var oldUser = rowIndex >= 0 ? userFromRow_(usersTable.headers, usersTable.rows[rowIndex]) : {};
-      if (rowIndex < 0 && password.length < 12) throw new Error("Kata sandi awal minimal 12 karakter.");
+      var isGmail = /@gmail\.com$/i.test(email);
+      if (rowIndex < 0 && !isGmail && password.length < 12) throw new Error("Kata sandi awal minimal 12 karakter.");
       if (password && password.length < 12) throw new Error("Kata sandi minimal 12 karakter.");
       if (String(oldUser.id) === String(actor.id) && role !== "admin") throw new Error("Tidak dapat menghapus peran admin Anda sendiri.");
       var userRecord = {
@@ -594,6 +940,7 @@ function doPost(e) {
       if (archiveId) {
         files = [s.fullRecitationAudioUrl, s.summaryAudioUrl, s.proofImageUrl].map(function (value, index) {
           if (!value) return "";
+          if (typeof value === "string" && value.indexOf("drive:") === 0) return value.slice(6);
           var match = /^data:((?:audio|image)\/[^;,]+)(?:;[^,]*)?;base64,(.+)$/.exec(value);
           if (!match || match[1].split("/")[0] !== (index === 2 ? "image" : "audio")) throw new Error("INVALID_MEDIA");
           var root = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID);
@@ -605,6 +952,16 @@ function doPost(e) {
           return folder.createFile(Utilities.newBlob(Utilities.base64Decode(match[2]), match[1], name)).getId();
         });
       }
+      var fullAudioCell = "";
+      if (Array.isArray(s.audioSegments) && s.audioSegments.length > 0 && !files[0]) {
+        fullAudioCell = JSON.stringify(s.audioSegments);
+      } else {
+        fullAudioCell = files[0] || "";
+      }
+      var punctOut = {};
+      var srcPunct = s.punctuality || {};
+      Object.keys(srcPunct).forEach(function (k) { punctOut[k] = srcPunct[k]; });
+      if (s.meetingChannel) punctOut.meetingChannel = String(s.meetingChannel);
       var archiveLock = LockService.getScriptLock();
       archiveLock.waitLock(10000);
       try {
@@ -622,18 +979,18 @@ function doPost(e) {
           s.id,
           s.studentId,
           s.teacherId,
-          s.date,
+          String(s.date || "").slice(0, 10),
           s.startedAt,
           s.endedAt,
           s.durationSec,
           s.modeType,
-          JSON.stringify(s.punctuality || {}),
+          JSON.stringify(punctOut),
           JSON.stringify(s.modules && s.modules.tahsin ? s.modules.tahsin : null),
           JSON.stringify(s.modules && s.modules.tahfidz ? s.modules.tahfidz : null),
           JSON.stringify(s.errorSummary || {}),
           s.teacherNote || "",
           s.nextTarget || "",
-          files[0] || old[14] || "",
+          fullAudioCell || old[14] || "",
           files[1] || old[15] || "",
           files[2] || old[16] || "",
           JSON.stringify(s.tajwidOral || null),
@@ -695,12 +1052,15 @@ function doPost(e) {
     }
 
     if (action === "clearActiveSession") {
-      if (actor.role !== "guru" || !body.studentId || !body.sessionId || !canAccessStudent_(actor, body.studentId)) throw new Error("FORBIDDEN");
+      if ((actor.role !== "guru" && actor.role !== "admin") || !body.studentId) throw new Error("FORBIDDEN");
+      if (actor.role === "guru" && (!body.sessionId || !canAccessStudent_(actor, body.studentId))) throw new Error("FORBIDDEN");
       var scriptProperties = PropertiesService.getScriptProperties();
       var currentLive = scriptProperties.getProperty("active-session:" + body.studentId);
       if (currentLive) {
         var currentLiveRecord = JSON.parse(currentLive);
-        if (String(currentLiveRecord.session.id) === String(body.sessionId) && String(currentLiveRecord.session.teacherId) === String(actor.id)) scriptProperties.deleteProperty("active-session:" + body.studentId);
+        if (actor.role === "admin" || (String(currentLiveRecord.session.id) === String(body.sessionId) && String(currentLiveRecord.session.teacherId) === String(actor.id))) {
+          scriptProperties.deleteProperty("active-session:" + body.studentId);
+        }
       }
       return jsonOut_({ ok: true });
     }

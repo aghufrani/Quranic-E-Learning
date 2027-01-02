@@ -156,7 +156,7 @@ export function syncFastPage(state, user, ready = false) {
       setPreviewSender((id,book,page,stroke)=>{
         const active=getState().activeSession;
         if (channel!==c || c.noBoard || active?.id!==id || active.liveViewBookId!==book ||
-            active.liveViewPage!==page || (stroke && active.showInkOnStudent===false)) return;
+            active.liveViewPage!==page || (stroke && stroke[0]!=="pointer" && active.showInkOnStudent===false)) return;
         room.preview(stroke?JSON.stringify([active.pageVersion,Date.now(),stroke]):null).catch(()=>{});
       });
       room.watchAck(value => { c.ack = value; receipt(c); }, retry);

@@ -1,7 +1,7 @@
 import { syncFastPage, preserveFastPage } from "./firebaseLive.js";
 import { flushArchives } from "./archives.js";
 // Main Application Shell, Router, Sidebar Navigation & Quick Role Switcher
-import { leaveReader } from "./reader.js?v=20261231f";
+import { leaveReader } from "./reader.js?v=20270102a";
 import { icon } from "./icons.js";
 import { getCurrentUser, getState, subscribe, updateState, updateStateRemote } from "./store.js";
 import { clearActiveSession, fetchActiveSession, fetchActiveSessionRecord, logoutFromGas, publishActiveSession, reportStudentFullscreenExit, restoreGasSession } from "./api.js";
@@ -15,8 +15,11 @@ import { renderParentView } from "./views/parent.js";
 const NAV_BY_ROLE = {
   admin: [
     { key: "dashboard", label: "Ringkasan Lembaga", icon: "layoutDashboard" },
-    { key: "schedules", label: "Jadwal & Ketepatan Waktu", icon: "clock" },
     { key: "users", label: "Pengguna & Relasi", icon: "users" },
+    { key: "schedules", label: "Jadwal & Ketepatan Waktu", icon: "clock" },
+    { key: "sessions", label: "Sesi & Rekaman", icon: "play" },
+    { key: "annotations", label: "PDF & Pin Siswa", icon: "pin" },
+    { key: "performance", label: "Laporan Perkembangan", icon: "fileText" },
     { key: "books", label: "Buku PDF Drive", icon: "bookOpen" },
     { key: "curriculum", label: "SOP, Doa & Tajwid", icon: "clipboard" },
   ],
@@ -51,9 +54,9 @@ const ROLE_LABELS = {
 let mobileSidebarOpen = false;
 
 const shortLabels = {
-  dashboard: "Beranda", session:"Sesi", history:"Riwayat", performance:"Progres", review:"Buku",
-  pdf:"Buku", reports:"Rapor", tajwid:"Tajwid", live:"Kelas", schedules:"Jadwal", users:"Akun",
-  books:"Buku", curriculum:"Materi"
+  dashboard: "Beranda", session: "Sesi", sessions: "Sesi", annotations: "Anotasi", history: "Riwayat",
+  performance: "Progres", review: "Buku", pdf: "Buku", reports: "Rapor", tajwid: "Tajwid",
+  live: "Kelas", schedules: "Jadwal", users: "Akun", books: "Buku", curriculum: "Materi"
 };
 function setMenu(open) {
   mobileSidebarOpen = open;

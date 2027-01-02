@@ -1,5 +1,5 @@
 import { sendPreview } from "./liveBoard.js";
-import { getCurrentAudioOffsetMs, formatAudioTime, playSessionAudioAt } from "./sessionAudio.js";
+import { getCurrentAudioOffsetMs, formatAudioTime, playSessionAudioAt, resolveMediaDataUrl } from "./sessionAudio.js";
 import { readerHeader, readerDock } from "./readerControls.js";
 import { pageWords, verseLinks, wordAt, toggleGroup, maskMarkup, pagePoint } from "./mushafMask.js";
 import { icon } from "./icons.js";
@@ -177,6 +177,7 @@ export function mountInteractiveReader(
     followTeacherMode = false, // True when Student is watching Teacher's live screen
     sessionId = null,
     allowBookSwitch = true,
+    initialSelectedPinId = null,
     onContextChange = null,
   }
 ) {
@@ -198,7 +199,7 @@ export function mountInteractiveReader(
     studentBlurPreview: readerPrefs.studentBlurPreview,
     selfMaskLevel: mode === "tahfidz" && !followTeacherMode ? readerPrefs.selfMaskLevel : "off",
     zoom: 1,
-    selectedPinId: readerPrefs.selectedPinId,
+    selectedPinId: initialSelectedPinId ?? readerPrefs.selectedPinId,
     isDrawing: false,
     activePoints: [],
     blurDragStart: null,
@@ -218,8 +219,10 @@ export function mountInteractiveReader(
     const stored = getPageAnnotations(studentId,local.bookId,local.page);
     const overlay = activeBoard()?.data;
     if (!overlay) return stored;
-    return {...overlay,pins:overlay.pins.map(pin=>({...pin,
-      audioDataUrl:stored.pins?.find(p=>p.id===pin.id)?.audioDataUrl || null}))};
+    return {...overlay,pins:overlay.pins.map(pin=>{
+      const match = stored.pins?.find(p=>p.id===pin.id);
+      return {...pin, audioDataUrl: match?.audioDataUrl || null, audioFileId: match?.audioFileId || pin.audioFileId || ""};
+    })};
   };
   const calibrated = () => local.bookId === "book_quran";
   const maskTools = ["word", "ayah", "blur"];
@@ -579,7 +582,7 @@ export function mountInteractiveReader(
   }
 
   // Tap-to-Edit Pin Modal: edit multi-error templates, detail note, per-pin voice note, or delete pin!
-  function openEditPinModal(pinId) {
+  async function openEditPinModal(pinId) {
     const pageData = data();
     const pin = (pageData.pins || []).find((p) => p.id === pinId);
     if (!pin) return;
@@ -596,6 +599,10 @@ export function mountInteractiveReader(
         .filter((id) => getState().errorTemplates.some((t) => t.id === id))
     );
     let voiceDataUrl = pin.audioDataUrl || null;
+    const originalVoiceUrl = voiceDataUrl;
+    if (!voiceDataUrl && pin.audioFileId && studentId) {
+      voiceDataUrl = await resolveMediaDataUrl(studentId, pin.audioFileId, null);
+    }
 
     const renderChips = () =>
       getOrderedTemplates()
@@ -694,10 +701,26 @@ export function mountInteractiveReader(
               if (updatedErrors.length > 0) target.errors = updatedErrors;
               target.note = updatedNote;
               target.audioDataUrl = voiceDataUrl;
+              if (!voiceDataUrl) target.audioFileId = "";
             }
           });
-          if (voiceDataUrl) {
-            uploadAudioToDrive(studentId, `${pinId}.wav`, voiceDataUrl);
+          if (voiceDataUrl && voiceDataUrl.startsWith("data:") && (voiceDataUrl !== originalVoiceUrl || !pin.audioFileId)) {
+            const savedBookId = local.bookId;
+            const savedPage = local.page;
+            uploadAudioToDrive(studentId, `${pinId}.wav`, voiceDataUrl).then((res) => {
+              if (res?.ok && res.fileId) {
+                const key = getAnnotationKey(studentId, savedBookId, savedPage);
+                let snap = null;
+                updateStateQuiet((s) => {
+                  const target = s.annotations[key]?.pins?.find((x) => x.id === pinId);
+                  if (target) {
+                    target.audioFileId = res.fileId;
+                    snap = s.annotations[key];
+                  }
+                });
+                if (snap) saveAnnotationToDrive(studentId, savedBookId, savedPage, snap);
+              }
+            }).catch((err) => console.warn("Gagal mengunggah suara pin:", err?.message || err));
           }
           cleanupVoice();
           close();
@@ -1164,12 +1187,15 @@ export function mountInteractiveReader(
           ${followTeacherMode ? "" : readerHeader(local, false, (() => {
             if (!editable || book.id !== "book_quran") return "";
             const curS = getSurahForPdfPage(local.page) || getSurahByNum(1);
+            const defaultAyah = curS?.num === firstSurah ? (firstAyah || 1) : 1;
             return `<span class="reader-divider"></span>
-              <select id="reader-bar-surah" aria-label="Pilih Surat" title="Pindah Surat" style="max-width:135px; height:28px; font-size:12px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text-primary); padding:0 4px;">
-                ${buildSurahOptionsHtml(curS?.num || 1)}
-              </select>
-              <input type="number" inputmode="numeric" id="reader-bar-ayah" aria-label="Ayat" title="Nomor Ayat" min="1" max="${curS?.ayahs || 286}" value="1" style="width:48px; height:28px; font-size:12px; text-align:center; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text-primary);">
-              <button type="button" id="reader-bar-go-ayah" title="Pindah ke Surat & Ayat" style="font-size:12px; padding:0 8px;">Ke</button>`;
+              <span class="reader-surah-nav">
+                <select id="reader-bar-surah" aria-label="Pilih Surat" title="Pindah Surat" style="max-width:135px; height:28px; font-size:12px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text-primary); padding:0 4px;">
+                  ${buildSurahOptionsHtml(curS?.num || 1)}
+                </select>
+                <input type="number" inputmode="numeric" id="reader-bar-ayah" aria-label="Ayat" title="Nomor Ayat" min="1" max="${curS?.ayahCount || 286}" value="${defaultAyah}" style="width:48px; height:28px; font-size:12px; text-align:center; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text-primary);">
+                <button type="button" id="reader-bar-go-ayah" title="Pindah ke Surat & Ayat" style="font-size:12px; padding:0 8px;">Ke</button>
+              </span>`;
           })())}
           <div class="reader-view">
           <div class="book-stage-outer">
@@ -1239,7 +1265,7 @@ export function mountInteractiveReader(
                             >
                               ${idx + 1}
                               ${errs.length > 1 ? `<span class="pin-multi-badge">×${errs.length}</span>` : ""}
-                              ${p.audioDataUrl ? `<span class="pin-audio-dot" title="Ada rekaman suara"></span>` : ""}
+                              ${p.audioDataUrl || p.audioFileId ? `<span class="pin-audio-dot" title="Ada rekaman suara"></span>` : ""}
                             </button>`;
                         })
                         .join("")
@@ -1281,6 +1307,11 @@ export function mountInteractiveReader(
                             <button type="button" class="btn btn-ghost btn-sm" id="close-selected-pin">Tutup Detail</button>
                           </div>
                         </div>
+                        ${
+                          selectedPin.snapshotDataUrl
+                            ? `<img src="${selectedPin.snapshotDataUrl}" alt="Cuplikan ayat/huruf pin" style="max-width:260px; width:100%; border-radius:8px; border:1px solid var(--border); margin:6px 0 8px; display:block;" />`
+                            : ""
+                        }
                         <div style="font-size:13.5px; color:var(--text); margin-bottom:6px;">
                           <strong>Catatan Guru:</strong> ${
                             selectedPin.note
@@ -1310,7 +1341,9 @@ export function mountInteractiveReader(
                                  <span style="font-size:12px; font-weight:700; color:var(--primary);">Contoh Bacaan Guru (Pin):</span>
                                  <audio controls preload="auto" src="${selectedPin.audioDataUrl}"></audio>
                                </div>`
-                            : ""
+                            : selectedPin.audioFileId
+                              ? `<div data-reader-pin-audio="${esc(selectedPin.audioFileId)}"></div>`
+                              : ""
                         }
                       </div>
                     </div>`;
@@ -1357,7 +1390,7 @@ export function mountInteractiveReader(
                                    <div class="row" style="gap:5px;">
                                      <span class="badge badge-neutral" style="font-weight:800;">Pin #${idx + 1}</span>
                                      ${errs.length > 1 ? `<span class="badge badge-primary">${errs.length} kesalahan</span>` : ""}
-                                     ${p.audioDataUrl ? `<span class="badge badge-success">${icon("mic")} Suara</span>` : ""}
+                                     ${p.audioDataUrl || p.audioFileId ? `<span class="badge badge-success">${icon("mic")} Suara</span>` : ""}
                                    </div>
                                    ${
                                      editable
@@ -1384,9 +1417,16 @@ export function mountInteractiveReader(
                                    }
                                  </div>
                                  ${
+                                   typeof p.audioOffsetMs === "number"
+                                     ? `<button type="button" class="btn btn-primary btn-sm" style="margin-top:6px;" data-sidebar-play-pin="${esc(p.id)}">▶ Dengarkan (${formatAudioTime(p.audioOffsetMs)})</button>`
+                                     : ""
+                                 }
+                                 ${
                                    p.audioDataUrl
                                      ? `<div class="audio-pill" style="margin-top:8px;"><audio controls preload="auto" src="${p.audioDataUrl}"></audio></div>`
-                                     : ""
+                                     : p.audioFileId
+                                       ? `<div data-reader-pin-audio="${esc(p.audioFileId)}"></div>`
+                                       : ""
                                  }
                                </div>`;
                            })
@@ -1458,8 +1498,8 @@ export function mountInteractiveReader(
       if (!barSurah) return;
       const sNum = Number(barSurah.value) || 1;
       const sInfo = getSurahByNum(sNum);
-      const aNum = Math.max(1, Math.min(sInfo?.ayahs || 286, Number(barAyah?.value) || 1));
-      if (barAyah && sInfo) barAyah.max = String(sInfo.ayahs);
+      const aNum = Math.max(1, Math.min(sInfo?.ayahCount || 286, Number(barAyah?.value) || 1));
+      if (barAyah && sInfo) barAyah.max = String(sInfo.ayahCount);
       const targetPg = getCalibratedQuranPdfPage(sNum, aNum);
       if (targetPg) goToPage(targetPg);
     };
@@ -1796,18 +1836,59 @@ export function mountInteractiveReader(
       if (local.selectedPinId) openEditPinModal(local.selectedPinId);
     });
 
-    container.querySelector("#btn-play-pin-synced-audio")?.addEventListener("click", async () => {
-      if (!selectedPin || typeof selectedPin.audioOffsetMs !== "number") return;
+    const playPinAudio = async (pin, btn) => {
+      if (!pin || typeof pin.audioOffsetMs !== "number") return;
       const st = getState();
-      const matchedSess = st.sessions.find((s) => s.id === selectedPin.sessionId) ||
-        (st.activeSession?.id === selectedPin.sessionId ? st.activeSession : null);
-      const ok = await playSessionAudioAt(
-        selectedPin.sessionId,
-        selectedPin.audioOffsetMs,
-        matchedSess?.fullRecitationAudioUrl || null,
-        3000
-      );
-      if (!ok) showToast("Rekaman sesi belum tersedia di perangkat ini.");
+      const matchedSess = st.sessions.find((s) => s.id === pin.sessionId) ||
+        (st.activeSession?.id === pin.sessionId ? st.activeSession : null);
+      const origText = btn ? btn.textContent : "";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ Memuat…";
+      }
+      let ok = false;
+      try {
+        ok = await playSessionAudioAt(
+          pin.sessionId,
+          pin.audioOffsetMs,
+          {
+            studentId,
+            sessionObj: matchedSess,
+            fallbackUrl: matchedSess?.fullRecitationAudioUrl || null,
+          },
+          3000
+        );
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = origText;
+        }
+      }
+      if (!ok) showToast("Rekaman sesi belum tersedia di server/perangkat ini.", "error");
+    };
+
+    container.querySelector("#btn-play-pin-synced-audio")?.addEventListener("click", (e) => {
+      playPinAudio(selectedPin, e.currentTarget);
+    });
+
+    container.querySelectorAll("[data-sidebar-play-pin]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const pin = pins.find((p) => p.id === btn.dataset.sidebarPlayPin);
+        playPinAudio(pin, btn);
+      });
+    });
+
+    container.querySelectorAll("[data-reader-pin-audio]").forEach(async (slot) => {
+      const fileId = slot.dataset.readerPinAudio;
+      if (!fileId || slot.dataset.loaded) return;
+      slot.dataset.loaded = "1";
+      const url = await resolveMediaDataUrl(studentId, fileId, null);
+      if (url && slot.isConnected) {
+        slot.innerHTML = `<div class="audio-pill" style="margin-top:6px;"><span style="font-size:11.5px; font-weight:700; color:var(--primary);">Contoh Bacaan Guru (Pin):</span><audio controls preload="none" src="${url}"></audio></div>`;
+      } else if (slot.isConnected) {
+        slot.innerHTML = "";
+      }
     });
 
     container.querySelector("#close-selected-pin")?.addEventListener("click", () => {
@@ -2104,6 +2185,11 @@ export function mountInteractiveReader(
         });
         onContextChange?.({bookId:local.bookId,page:local.page});
       }
+      render();
+    },
+    selectPin(pinId) {
+      local.selectedPinId = pinId || null;
+      readerPrefs.selectedPinId = local.selectedPinId;
       render();
     },
     refresh() {
