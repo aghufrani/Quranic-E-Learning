@@ -79,7 +79,7 @@ import {
   isIqroBook,
   isUmmiBook,
 } from "../bookCalibration.js";
-import { mountInteractiveReader } from "../reader.js?v=20270102b";
+import { mountInteractiveReader } from "../reader.js?v=20270102c";
 import {
   categoryMeta,
   esc,
@@ -198,15 +198,60 @@ async function uploadSegmentAndTrack(sessionId, studentId, seg) {
   return res;
 }
 
-function startSessionForStudent(teacher, student) {
-  const st = getState();
-  if (st.activeSession && st.activeSession.studentId !== student.id) {
-    showToast("Selesaikan atau hentikan sesi aktif terlebih dahulu sebelum memulai sesi baru.");
-    updateState((s) => {
-      s.activeRoute = "session";
-    });
-    return;
-  }
+let startingSessionLock = false;
+
+async function startSessionForStudent(teacher, student) {
+  if (startingSessionLock) return;
+  startingSessionLock = true;
+  try {
+    const st = getState();
+    const localOwnActive = st.activeSession?.teacherId === teacher.id ? st.activeSession : null;
+    if (localOwnActive) {
+      if (localOwnActive.studentId === student.id) {
+        updateState((s) => { s.activeRoute = "session"; });
+        showToast(`Melanjutkan sesi aktif bersama ${student.name}.`);
+        return;
+      }
+      showToast("Selesaikan atau hentikan sesi aktif terlebih dahulu sebelum memulai sesi baru.");
+      updateState((s) => { s.activeRoute = "session"; });
+      return;
+    }
+
+    if (isGasConnected() && st.authToken) {
+      try {
+        const record = await Promise.race([
+          fetchActiveSessionRecord(st.authToken),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 4000)),
+        ]);
+        const remote = record?.session;
+        if (remote && remote.id) {
+          if (String(remote.teacherId) === String(teacher.id)) {
+            updateState((s) => {
+              s.activeSession = remote;
+              s.activeRoute = "session";
+            });
+            showToast(
+              remote.studentId === student.id
+                ? "Melanjutkan sesi aktif di server."
+                : "Anda masih memiliki sesi aktif di server bersama siswa lain. Selesaikan atau hentikan terlebih dahulu."
+            );
+            return;
+          }
+          if (String(remote.studentId) === String(student.id)) {
+            showToast("Siswa ini sedang dalam sesi live bersama guru lain.", "error");
+            return;
+          }
+        }
+      } catch {
+        // Proceed locally if server check times out / network unavailable
+      }
+    }
+
+    if (getState().activeSession && getState().activeSession.studentId !== student.id) {
+      showToast("Selesaikan atau hentikan sesi aktif terlebih dahulu sebelum memulai sesi baru.");
+      updateState((s) => { s.activeRoute = "session"; });
+      return;
+    }
 
   const studentBooks = getBooksAvailableToStudents();
   const tahsinBooks = studentBooks.filter((book) => book.category === "tahsin" || book.category === "both");

@@ -19,7 +19,7 @@ import {
 import { ensureAllStudentAnnotationsLoaded } from "../api.js";
 import { mountSessionAudioPlayer, resolveMediaDataUrl } from "../sessionAudio.js";
 import { mountPinDirectory } from "../pinDirectory.js";
-import { mountInteractiveReader } from "../reader.js?v=20270102b";
+import { mountInteractiveReader } from "../reader.js?v=20270102c";
 import { categoryMeta, esc, gradeBadge, modeBadge, openImageLightbox } from "../ui.js";
 
 let selectedChildId = null;
